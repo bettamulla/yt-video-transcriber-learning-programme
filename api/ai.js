@@ -145,10 +145,15 @@ function promptFor(mode, tier, lens) {
   return null;
 }
 
-async function callModel(model, system, text, maxTokens, timeoutMs = 25000) {
+// Streams the completion and aborts on inactivity, not total time: a slow but
+// working model keeps going until the global deadline, while a hung one is
+// abandoned quickly so the next model gets a turn.
+async function callModel(model, system, text, maxTokens, deadline) {
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), Math.max(1000, timeoutMs));
+  let timer = null;
+  const arm = (ms) => { if (timer) clearTimeout(timer); timer = setTimeout(() => ctl.abort(), Math.max(500, ms)); };
   try {
+    arm(Math.min(deadline - Date.now() - 1000, 25000)); // cap on time-to-first-byte
     const r = await fetch(URL_, {
       method: "POST",
       signal: ctl.signal,
@@ -160,15 +165,43 @@ async function callModel(model, system, text, maxTokens, timeoutMs = 25000) {
         model,
         temperature: 0.2,
         max_tokens: maxTokens,
+        stream: true,
         messages: [
           { role: "system", content: system },
           { role: "user", content: text },
         ],
       }),
     });
-    return r;
+    if (!r.ok || !r.body) return { status: r.status };
+    const reader = r.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "", out = "";
+    while (true) {
+      const remaining = deadline - Date.now() - 1000;
+      if (remaining < 1500) { ctl.abort(); break; }
+      arm(Math.min(12000, remaining)); // idle timeout between chunks
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line.startsWith("data:")) continue;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === "[DONE]") continue;
+        try {
+          const ev = JSON.parse(payload);
+          const delta = ev.choices?.[0]?.delta?.content;
+          if (delta) out += delta;
+        } catch {}
+      }
+    }
+    return { ok: true, out };
+  } catch (e) {
+    return { error: e };
   } finally {
-    clearTimeout(timer);
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -196,25 +229,22 @@ async function discover() {
   }
 }
 
-async function tryModels(list, system, text, maxTokens, errors, deadline, perCallCap = 16000) {
+async function tryModels(list, system, text, maxTokens, errors, deadline) {
   for (const model of list) {
     const remaining = deadline - Date.now();
     if (remaining < 4000) { errors.push("deadline reached"); break; }
-    const perCall = Math.min(remaining - 1500, perCallCap);
-    try {
-      const r = await callModel(model, system, text, maxTokens, perCall);
-      if (r.ok) {
-        const d = await r.json();
-        const out = d.choices?.[0]?.message?.content;
-        if (out && out.trim()) return { out, model };
-        errors.push(`${model}: empty`);
-        continue;
-      }
-      if (r.status === 401 || r.status === 403) return { fatal: "NVIDIA rejected the API key" };
-      errors.push(`${model}: ${r.status}${r.status === 404 || r.status === 410 ? " (retired)" : ""}`);
-    } catch (e) {
-      errors.push(`${model}: ${e.name === "AbortError" ? "timeout" : e.message}`);
+    const res = await callModel(model, system, text, maxTokens, deadline);
+    if (res.ok) {
+      if (res.out && res.out.trim()) return { out: res.out, model };
+      errors.push(`${model}: empty`);
+      continue;
     }
+    if (res.status) {
+      if (res.status === 401 || res.status === 403) return { fatal: "NVIDIA rejected the API key" };
+      errors.push(`${model}: ${res.status}${res.status === 404 || res.status === 410 ? " (retired)" : ""}`);
+      continue;
+    }
+    errors.push(`${model}: ${res.error?.name === "AbortError" ? "timeout" : res.error?.message}`);
   }
   return null;
 }
@@ -256,8 +286,7 @@ module.exports = async (req, res) => {
     ...ENV_MODELS,
     ...pool.filter((m) => !ENV_MODELS.includes(m)).sort((a, b) => cheapScore(a) - cheapScore(b)),
   ];
-  const perCallCap = mode === "final" ? 32000 : 16000;
-  let hit = await tryModels(ordered, system, text, maxTokens, errors, deadline, perCallCap);
+  let hit = await tryModels(ordered, system, text, maxTokens, errors, deadline);
   if (hit?.fatal) return res.status(500).json({ error: hit.fatal });
   if (hit) return res.status(200).json({ text: hit.out, model: hit.model, tier: t });
 
