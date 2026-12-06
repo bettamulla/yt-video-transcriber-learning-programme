@@ -1,23 +1,24 @@
 // Vercel serverless function. The NVIDIA key lives ONLY in Vercel env vars.
 // Env: NVIDIA_API_KEY (required), APP_PASSCODE (optional, recommended),
-//      NVIDIA_MODELS (optional, comma list, tried in order)
+//      NVIDIA_MODELS (optional, comma list pinned first)
 
 const URL_ = "https://integrate.api.nvidia.com/v1/chat/completions";
-const MODELS = (
-  process.env.NVIDIA_MODELS ||
-  [
-    "meta/llama-3.3-70b-instruct",
-    "openai/gpt-oss-120b",
-    "nvidia/nemotron-3-ultra-550b-a55b",
-    "z-ai/glm-5.3-flash",
-    "deepseek-ai/deepseek-v4.1-flash",
-    "moonshotai/kimi-k3",
-    "nvidia/nemotron-3.5-bolt-e4b",
-  ].join(",")
-)
+// Pinned models from env are tried first; everything else is auto-discovered
+// from NVIDIA's live /v1/models list so retired IDs never wedge the app.
+const ENV_MODELS = (process.env.NVIDIA_MODELS || "")
   .split(",")
   .map((s) => s.trim())
   .filter(Boolean);
+// Last-resort fallbacks only when discovery is unavailable.
+const MODELS = [
+  "meta/llama-3.3-70b-instruct",
+  "openai/gpt-oss-120b",
+  "nvidia/nemotron-3-ultra-550b-a55b",
+  "z-ai/glm-5.3-flash",
+  "deepseek-ai/deepseek-v4.1-flash",
+  "moonshotai/kimi-k3",
+  "nvidia/nemotron-3.5-bolt-e4b",
+];
 
 function cheapScore(id) {
   const s = id.toLowerCase();
@@ -171,7 +172,9 @@ async function callModel(model, system, text, maxTokens, timeoutMs = 25000) {
   }
 }
 
+let discCache = { at: 0, list: [] };
 async function discover() {
+  if (discCache.list.length && Date.now() - discCache.at < 10 * 60 * 1000) return discCache.list;
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 8000);
   try {
@@ -183,7 +186,9 @@ async function discover() {
     const d = await r.json();
     const bad = /embed|rerank|guard|safety|reward|vision|-vl|clip|parse|retriev|riva|fugatto|cosmos|stable|flux|image|asr|tts|speech|code-?gemma|bge/i;
     const good = /instruct|chat|gpt-oss|glm|kimi|deepseek|nemotron|llama|qwen|mistral|flash/i;
-    return (d.data || []).map((m) => m.id).filter((id) => good.test(id) && !bad.test(id));
+    const list = (d.data || []).map((m) => m.id).filter((id) => good.test(id) && !bad.test(id));
+    discCache = { at: Date.now(), list };
+    return list;
   } catch {
     return [];
   } finally {
@@ -191,11 +196,11 @@ async function discover() {
   }
 }
 
-async function tryModels(list, system, text, maxTokens, errors, deadline) {
+async function tryModels(list, system, text, maxTokens, errors, deadline, perCallCap = 16000) {
   for (const model of list) {
     const remaining = deadline - Date.now();
     if (remaining < 4000) { errors.push("deadline reached"); break; }
-    const perCall = Math.min(remaining - 1500, 45000);
+    const perCall = Math.min(remaining - 1500, perCallCap);
     try {
       const r = await callModel(model, system, text, maxTokens, perCall);
       if (r.ok) {
@@ -205,8 +210,8 @@ async function tryModels(list, system, text, maxTokens, errors, deadline) {
         errors.push(`${model}: empty`);
         continue;
       }
-      errors.push(`${model}: ${r.status}`);
       if (r.status === 401 || r.status === 403) return { fatal: "NVIDIA rejected the API key" };
+      errors.push(`${model}: ${r.status}${r.status === 404 || r.status === 410 ? " (retired)" : ""}`);
     } catch (e) {
       errors.push(`${model}: ${e.name === "AbortError" ? "timeout" : e.message}`);
     }
@@ -242,14 +247,17 @@ module.exports = async (req, res) => {
   // Hard budget: Vercel kills the function at maxDuration (60s). Finish before that.
   const deadline = Date.now() + 55000;
 
-  const preferred = (mode === "critique" || mode === "outline")
-    ? [...MODELS].sort((a,b) => cheapScore(a) - cheapScore(b))
-    : MODELS;
-  let hit = await tryModels(preferred, system, text, maxTokens, errors, deadline);
-  if (!hit && deadline - Date.now() > 12000) {
-    const extra = (await discover()).filter((m) => !preferred.includes(m)).slice(0, 8);
-    if (extra.length) hit = await tryModels(extra, system, text, maxTokens, errors, deadline);
-  }
+  // Auto-discover the live catalog first (hard-capped at 8s). Pinned env models
+  // lead, then discovered models ordered fastest-first so slow ones can't starve
+  // the budget. Fall back to the static list only if discovery is unavailable.
+  const live = await discover();
+  const pool = live.length ? [...new Set([...ENV_MODELS, ...live])] : [...new Set([...ENV_MODELS, ...MODELS])];
+  const ordered = [
+    ...ENV_MODELS,
+    ...pool.filter((m) => !ENV_MODELS.includes(m)).sort((a, b) => cheapScore(a) - cheapScore(b)),
+  ];
+  const perCallCap = mode === "final" ? 32000 : 16000;
+  let hit = await tryModels(ordered, system, text, maxTokens, errors, deadline, perCallCap);
   if (hit?.fatal) return res.status(500).json({ error: hit.fatal });
   if (hit) return res.status(200).json({ text: hit.out, model: hit.model, tier: t });
 
