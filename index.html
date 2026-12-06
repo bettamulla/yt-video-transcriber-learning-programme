@@ -212,6 +212,7 @@
         <div class="brand-name">distil<span>.</span></div>
       </a>
       <div class="top-actions">
+        <button class="pill" id="brainBtn" type="button">Brain</button>
         <button class="pill" id="accountBtn" type="button">Account</button>
         <button class="pill primary" id="newBtn" type="button">New distil</button>
       </div>
@@ -286,6 +287,41 @@
         <button id="exportLib" type="button" class="btn-ghost">Export backup</button>
         <button id="importLibBtn" type="button" class="btn-ghost">Import backup</button>
         <input id="importLib" type="file" accept=".json,application/json" hidden>
+      </div>
+    </section>
+
+    <section class="card" id="brainCard" hidden>
+      <div class="lib-head">
+        <div>
+          <span class="card-label" style="margin-bottom:6px;">Your brain</span>
+          <p class="panel-title" style="margin:0;">What you’re learning</p>
+        </div>
+        <span class="lib-count" id="brainCount"></span>
+      </div>
+      <p class="panel-sub" style="margin:0 0 16px;">A live view of the topics in your saved distils. Private, local-first.</p>
+      <div class="brain-stats" id="brainStats"></div>
+      <div class="brain-grid">
+        <div class="brain-block">
+          <div class="brain-block-head">
+            <h3>Currently learning</h3>
+            <span class="brain-sub">last 30 days</span>
+          </div>
+          <div id="brainNow" class="topic-list"></div>
+        </div>
+        <div class="brain-block">
+          <div class="brain-block-head">
+            <h3>Most explored</h3>
+            <span class="brain-sub">all time</span>
+          </div>
+          <div id="brainTop" class="topic-list"></div>
+        </div>
+        <div class="brain-block">
+          <div class="brain-block-head">
+            <h3>New topics</h3>
+            <span class="brain-sub">first seen recently</span>
+          </div>
+          <div id="brainNew" class="topic-list"></div>
+        </div>
       </div>
     </section>
 
@@ -382,14 +418,17 @@ $("in").addEventListener("input", updateMeta);
 const prog = {
   active: false, timer: null, started: 0, totalParts: 0, doneParts: 0, stageId: null,
   stages: [],
-  defs: [
-    { id: "parse", label: "Parse", weight: 5 },
-    { id: "read", label: "Read parts", weight: 45 },
-    { id: "distil", label: "Distil", weight: 40 },
-    { id: "render", label: "Render", weight: 10 }
-  ],
-  start(tier) {
+  defs: [],
+  start(config) {
     this.active = true; this.started = Date.now(); this.totalParts = 0; this.doneParts = 0; this.stageId = null;
+    const longish = config && (config.tier === "long" || config.tier === "medium" || config.willChunk);
+    this.defs = [
+      { id: "parse", label: "Parse", weight: 5 },
+      { id: "read", label: "Read parts", weight: longish ? 40 : 10 },
+      { id: "outline", label: "Outline", weight: longish ? 15 : 0 },
+      { id: "distil", label: "Distil", weight: longish ? 30 : 75 },
+      { id: "render", label: "Render", weight: 10 }
+    ].filter(s => s.weight > 0);
     this.stages = this.defs.map(d => ({...d, state: "pending"}));
     $("progress").hidden = false;
     $("progress").classList.remove("fail");
@@ -624,13 +663,14 @@ async function distil() {
   const words = countWords(t);
   const tier = tierFor(words);
   const mins = estimateMinutes(words);
+  const willChunk = t.length > 14000;
   try {
-    prog.start(tier);
+    prog.start({ tier, willChunk });
     prog.setStage("parse", "Parse", `Parsing ${words.toLocaleString()} words...`);
     await sleep(60);
 
     let notes = t;
-    if (t.length > 14000) {
+    if (willChunk) {
       prog.setStage("read", "Read parts", "Reading transcript in parts...");
       notes = await compress(t);
       while (notes.length > 30000) {
@@ -642,9 +682,34 @@ async function distil() {
       prog.skipStage("read", "Read parts");
     }
 
+    let outline = null;
+    const useOutline = tier === "long" || tier === "medium" || willChunk;
+    if (useOutline) {
+      prog.setStage("outline", "Outline", "Mapping the signal...");
+      try {
+        outline = parseJSON(await ai("outline", notes, tier));
+        prog.doneStage("outline", "Outline");
+      } catch (e) {
+        // Outline is a quality boost, not a hard dependency.
+        outline = null;
+        prog.skipStage("outline", "Outline");
+      }
+    } else {
+      prog.skipStage("outline", "Outline");
+    }
+
     prog.setStage("distil", "Distil", `Distilling (${tierLabel(tier).toLowerCase()})...`);
     setStatus(`Distilling the key ideas (${tierLabel(tier).toLowerCase()})...`);
-    const j = parseJSON(await ai("final", notes, tier));
+    let finalInput = notes;
+    if (outline) {
+      const head = `THESIS THREAD:\n${outline.thesisThread || ""}\n\nMUST KEEP:\n${(outline.mustKeep || []).map(x => "- " + toText(x)).join("\n")}\n\nSIGNAL MAP:\n${(outline.signalMap || []).map(s => `- [${s.value || "?"}] ${s.part || ""}: ${s.why || ""} ${s.focus ? "(focus: " + s.focus + ")" : ""}`).join("\n")}\n\nNOTES:\n`;
+      const budget = 39000 - head.length;
+      const noteText = notes.length > budget ? notes.slice(0, Math.max(0, budget)) : notes;
+      finalInput = head + noteText;
+    }
+    const j = parseJSON(await ai("final", finalInput, tier));
+    if (outline && Array.isArray(outline.signalMap) && !Array.isArray(j.signalMap)) j.signalMap = outline.signalMap;
+    if (j.reasoning) delete j.reasoning;
     j._meta = { tier, words, minutes: mins };
     current = j;
     prog.setStage("render", "Render", "Rendering...");
@@ -706,6 +771,20 @@ function render(j) {
 
   r.append(card("Key factors", list("ol", j.keyFactors || [])));
   r.append(card("Takeaways", list("ul", j.takeaways || [])));
+
+  if (Array.isArray(j.signalMap) && j.signalMap.length) {
+    const wrap = el("div", { className: "signal" });
+    j.signalMap.forEach(s => {
+      const v = String(s.value || "medium").toLowerCase();
+      const badge = el("span", { className: "signal-badge " + (v === "high" ? "high" : v === "low" ? "low" : "medium"), textContent: v === "high" ? "High value" : v === "low" ? "Low value" : "Medium" });
+      const body = el("div", {}, [
+        el("p", { className: "signal-part", textContent: s.part || "Part" }),
+        el("p", { className: "signal-why", textContent: s.why || s.focus || "" })
+      ]);
+      wrap.append(el("div", { className: "signal-row" }, [badge, body]));
+    });
+    r.append(card("Signal map", wrap));
+  }
 
   if (Array.isArray(j.parts) && j.parts.length) {
     const wrap = el("div", { className: "parts" });
@@ -790,6 +869,121 @@ async function loadSupabase() {
   }
 }
 
+const STOP = new Set("a,about,above,after,again,against,all,am,an,and,any,are,as,at,be,because,been,before,being,below,between,both,but,by,can,did,do,does,doing,down,during,each,few,for,from,further,had,has,have,having,he,her,here,hers,herself,him,himself,his,how,i,if,in,into,is,it,its,itself,just,me,more,most,my,myself,no,nor,not,now,of,off,on,once,only,or,other,our,ours,ourselves,out,over,own,s,same,she,should,so,some,such,t,than,that,the,their,theirs,them,themselves,then,there,these,they,this,those,through,to,too,under,until,up,very,was,we,were,what,when,where,which,while,who,whom,why,will,with,you,your,yours,yourself,yourselves,video,transcript,part,parts,thing,things,way,ways,lot,lots,bit,stuff,really,just,like,make,makes,using,use,used,into,also,one,two,three,four,five,gets,get,going,go".split(","));
+
+function normTopic(s) {
+  return String(s || "").toLowerCase().replace(/[^a-z0-9\s\-]/g, " ").replace(/\s+/g, " ").trim();
+}
+function titleCase(s) {
+  return s.split(" ").filter(Boolean).map(w => w.length <= 3 && w !== w.toLowerCase() ? w : (w[0].toUpperCase() + w.slice(1))).join(" ");
+}
+function extractTopicsFromDistil(d) {
+  const parts = [];
+  if (d.title) parts.push(d.title);
+  if (d.thesis) parts.push(d.thesis);
+  (d.keyFactors || []).slice(0, 6).forEach(x => parts.push(toText(x)));
+  (d.takeaways || []).slice(0, 4).forEach(x => parts.push(toText(x)));
+  const text = normTopic(parts.join(" "));
+  const words = text.split(" ").filter(w => w.length > 2 && !STOP.has(w) && !/^\d+$/.test(w));
+  const counts = new Map();
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    counts.set(w, (counts.get(w) || 0) + 1);
+    if (i < words.length - 1) {
+      const w2 = words[i+1];
+      if (!STOP.has(w2)) {
+        const bg = w + " " + w2;
+        counts.set(bg, (counts.get(bg) || 0) + 1.6);
+      }
+    }
+  }
+  // prefer bigrams / meaningful terms, pick top distinct
+  const sorted = [...counts.entries()].sort((a,b) => b[1]-a[1]);
+  const out = [];
+  const seen = new Set();
+  for (const [term, score] of sorted) {
+    const key = term.split(" ").every(t => seen.has(t)) ? null : term;
+    if (!key) continue;
+    // skip if a longer selected term already contains this unigram
+    if (term.split(" ").length === 1 && [...seen].some(s => s.includes(term))) continue;
+    out.push({ topic: titleCase(term), key: term, score });
+    term.split(" ").forEach(t => seen.add(t));
+    if (out.length >= 6) break;
+  }
+  // fallback to title words
+  if (!out.length && d.title) out.push({ topic: d.title.slice(0, 40), key: normTopic(d.title), score: 1 });
+  return out;
+}
+
+function computeBrain(lib) {
+  const now = Date.now();
+  const day = 86400000;
+  const topicMap = new Map(); // key -> aggregate
+  let totalWords = 0;
+  for (const item of lib) {
+    const d = item.data || {};
+    const ts = Number(item.id) || now;
+    const ageDays = Math.max(0, (now - ts) / day);
+    const recency = Math.pow(0.5, ageDays / 30);
+    const words = (d._meta && d._meta.words) ? d._meta.words : countWords([d.title,d.thesis,...(d.keyFactors||[]),...(d.takeaways||[])].map(toText).join(" "));
+    totalWords += words;
+    const topics = extractTopicsFromDistil(d);
+    topics.forEach((t, idx) => {
+      const k = t.key;
+      const cur = topicMap.get(k) || { key:k, label:t.topic, count:0, score:0, recentScore:0, firstSeen:ts, lastSeen:ts };
+      cur.count += 1;
+      cur.score += 1 + recency + Math.max(0, 0.3 - idx*0.03);
+      cur.recentScore += recency * (1 + Math.max(0, 0.3 - idx*0.03));
+      if (ts < cur.firstSeen) cur.firstSeen = ts;
+      if (ts > cur.lastSeen) cur.lastSeen = ts;
+      // keep nicer label (longer / title-cased)
+      if (t.topic.length > cur.label.length) cur.label = t.topic;
+      topicMap.set(k, cur);
+    });
+  }
+  const topics = [...topicMap.values()];
+  const mostExplored = [...topics].sort((a,b) => b.score - a.score || b.count - a.count).slice(0, 8);
+  const currentlyLearning = [...topics].filter(t => (now - t.lastSeen) <= 30*day).sort((a,b) => b.recentScore - a.recentScore || b.lastSeen - a.lastSeen).slice(0, 8);
+  const newTopics = [...topics].filter(t => (now - t.firstSeen) <= 14*day).sort((a,b) => b.firstSeen - a.firstSeen || b.score - a.score).slice(0, 8);
+  const maxScore = Math.max(1, ...mostExplored.map(t => t.score));
+  const maxRecent = Math.max(1, ...currentlyLearning.map(t => t.recentScore));
+  return { topicsCount: topics.length, distils: lib.length, totalWords, mostExplored, currentlyLearning, newTopics, maxScore, maxRecent, now };
+}
+
+function renderBrain() {
+  const lib = getLib();
+  const b = computeBrain(lib);
+  $("brainCount").textContent = b.distils ? (b.distils + (b.distils === 1 ? " distil" : " distils")) : "";
+  const stats = $("brainStats");
+  stats.replaceChildren(
+    statCard(String(b.topicsCount), "Topics found"),
+    statCard(String(b.distils), "Distils"),
+    statCard(fmtDuration(estimateMinutes(b.totalWords)), "Content distilled"),
+    statCard(String(b.newTopics.length), "New topics")
+  );
+  renderTopicList($("brainNow"), b.currentlyLearning, b.maxRecent, (t) => `${t.count}×`);
+  renderTopicList($("brainTop"), b.mostExplored, b.maxScore, (t) => `${t.count} distil${t.count===1?"":"s"}`);
+  renderTopicList($("brainNew"), b.newTopics, Math.max(1,...b.newTopics.map(x=>x.score)), (t) => "NEW", true);
+}
+function statCard(num, label) {
+  return el("div", { className: "stat" }, [el("div", { className: "stat-num", textContent: num }), el("div", { className: "stat-label", textContent: label })]);
+}
+function renderTopicList(wrap, items, max, rightText, showNew) {
+  wrap.replaceChildren();
+  if (!items.length) {
+    wrap.append(el("p", { className: "brain-empty", textContent: "No topics yet. Save some distils to grow your brain." }));
+    return;
+  }
+  items.forEach(t => {
+    const bar = el("div", { className: "topic-bar" }, [el("span", { style: `width:${Math.max(8, Math.round((t.score / max) * 100))}%` })]);
+    const row = el("div", { className: "topic-row" }, [
+      el("div", { className: "topic-name", textContent: t.label, title: t.label }),
+      bar,
+      showNew ? el("span", { className: "topic-new", textContent: "NEW" }) : el("span", { className: "topic-count", textContent: rightText(t) })
+    ]);
+    wrap.append(row);
+  });
+}
 function updateAccountUI() {
   const configured = !!(SUPABASE_URL && SUPABASE_ANON_KEY);
   $("authState").textContent = !configured ? "Not configured" : (sbUser ? (sbUser.email || "Signed in") : "Not signed in");
@@ -906,6 +1100,7 @@ function drawLib() {
       onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setLib(getLib().filter(x => x.id !== s.id)); drawLib(); cloudDelete(s.id); } }
     })
   ])));
+  if ($("brainCard") && !$("brainCard").hidden) renderBrain();
 }
 
 function exportLib() {
@@ -970,6 +1165,7 @@ $("newBtn").onclick = () => { window.scrollTo({top:0, behavior:"smooth"}); $("in
 $("exportLib").onclick = exportLib;
 $("importLibBtn").onclick = () => $("importLib").click();
 $("importLib").onchange = e => { const f = e.target.files[0]; if (f) importLib(f); e.target.value = ""; };
+$("brainBtn").onclick = () => { const c = $("brainCard"); c.hidden = !c.hidden; if (!c.hidden) { renderBrain(); c.scrollIntoView({behavior:"smooth", block:"start"}); } };
 $("accountBtn").onclick = () => { const c = $("accountCard"); c.hidden = !c.hidden; if (!c.hidden) { updateAccountUI(); c.scrollIntoView({behavior:"smooth", block:"start"}); } };
 $("signUpBtn").onclick = signUp;
 $("signInBtn").onclick = signIn;
@@ -981,6 +1177,10 @@ refreshAuth();
 </script>
 </body>
 </html>
+
+
+
+
 
 
 

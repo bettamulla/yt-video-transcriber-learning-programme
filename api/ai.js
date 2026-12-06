@@ -19,53 +19,81 @@ const MODELS = (
   .map((s) => s.trim())
   .filter(Boolean);
 
+const RUBRIC = `Quality bar:
+- SPECIFIC: keep numbers, names, mechanisms, thresholds, examples.
+- NON-OBVIOUS: capture insights a skimmer would miss, not topic labels.
+- GROUNDED: only what the input supports. Never invent.
+- USEFUL: a learner can explain or apply it.`;
+
+const ANTIPATTERNS = `Avoid filler ("it's important to..."), vague advice, duplicated points, and unsupported claims.`;
+
 const EXTRACT_PROMPT = `You compress transcript excerpts for a learner applying the Pareto principle.
-From the excerpt, keep ONLY the highest-value ideas: core claims, facts, numbers, frameworks, causal explanations, actionable advice.
+${RUBRIC}
+${ANTIPATTERNS}
+From the excerpt, keep ONLY the highest-value ideas: core claims, facts, numbers, frameworks, causal explanations, actionable advice, and notable quotes.
 Skip filler, greetings, sponsor reads, repetition and anecdotes with no lesson.
+If timestamps appear in the text, preserve them.
 Output at most 8 terse bullets, each starting with "- ". No preamble.`;
 
+const OUTLINE_PROMPT = `You build a distillation outline from ordered notes extracted from a long transcript.
+${RUBRIC}
+${ANTIPATTERNS}
+Return ONLY valid JSON, no markdown:
+{"thesisThread": string (one sentence through-line),
+ "signalMap": [{"part": string, "value": "high"|"medium"|"low", "why": string, "focus": string}] (cover the full input in order),
+ "mustKeep": string[] (8-16 concrete facts/claims/numbers/names that must survive into the final distil)}
+The signal map should honestly show where the real value is (high) vs setup/repetition/low-value sections (low).`;
+
 function finalPrompt(tier) {
-  const base = `You distil a video for a learner using the 80/20 rule: return only the ~20% of content that delivers ~80% of the value.
-The input is either a raw transcript or ordered bullet notes extracted from one.
-Keep numbers, names and specifics. Never invent anything the input does not support.
-Return ONLY valid JSON, no markdown.`;
+  const base = `You distil a transcript for a learner using the 80/20 rule: return only the ~20% that delivers ~80% of the value.
+${RUBRIC}
+${ANTIPATTERNS}
+The input may be a raw transcript, extracted notes, or notes plus an outline.
+Think briefly in "reasoning" (not shown to user) before answering, then return ONLY valid JSON, no markdown.`;
 
   if (tier === "long") {
     return `${base}
-This is a LONG input (multi-hour / very large transcript). Do NOT over-compress into a tiny summary. Give proportional coverage:
+This is a LONG input (multi-hour / very large). Do NOT over-compress into a tiny summary. Give proportional coverage:
 - a global master distil
-- a part-by-part breakdown that covers the full arc in order (each part gets its own 20%)
+- a part-by-part breakdown covering the full arc in order (each part gets its own 20%)
+- a signal map showing where the highest-value content was
 Return exactly this shape:
-{"title": string (short, inferred),
- "thesis": string (one sentence: the video's central point),
- "keyFactors": string[] (8-15 items, ranked most important first, each a self-contained sentence),
- "takeaways": string[] (6-10 actionable or memorable conclusions),
- "flashcards": [{"q": string, "a": string}] (16-24, testing the most important ideas across the whole video),
- "parts": [{"title": string, "range": string (e.g. "Part 1" or time/topic range if known), "summary": string (1-2 sentences), "keyPoints": string[] (3-6 bullets worth of sentences)}] (4-12 parts, in order)}`;
+{"reasoning": string,
+ "title": string,
+ "thesis": string (one sentence central point),
+ "keyFactors": string[] (8-15, ranked most important first, each self-contained and specific),
+ "takeaways": string[] (6-10 actionable/memorable conclusions),
+ "signalMap": [{"part": string, "value": "high"|"medium"|"low", "why": string}] (4-12 entries, in order),
+ "parts": [{"title": string, "range": string, "summary": string (1-2 sentences), "keyPoints": string[] (3-6 specific points)}] (4-12 parts, in order),
+ "flashcards": [{"q": string, "a": string}] (16-24, covering the whole video)}`;
   }
 
   if (tier === "medium") {
     return `${base}
 This is a MEDIUM input. Give slightly expanded coverage.
 Return exactly this shape:
-{"title": string (short, inferred),
- "thesis": string (one sentence: the video's central point),
- "keyFactors": string[] (7-14 items, ranked most important first, each a self-contained sentence),
- "takeaways": string[] (5-10 actionable or memorable conclusions),
- "flashcards": [{"q": string, "a": string}] (12-18, testing the most important ideas)}`;
+{"reasoning": string,
+ "title": string,
+ "thesis": string (one sentence central point),
+ "keyFactors": string[] (7-14, ranked most important first, each self-contained and specific),
+ "takeaways": string[] (5-10 actionable/memorable conclusions),
+ "signalMap": [{"part": string, "value": "high"|"medium"|"low", "why": string}] (3-8 entries, in order),
+ "flashcards": [{"q": string, "a": string}] (12-18)}`;
   }
 
   return `${base}
 Return exactly this shape:
-{"title": string (short, inferred),
- "thesis": string (one sentence: the video's central point),
- "keyFactors": string[] (5-10 items, ranked most important first, each a self-contained sentence),
- "takeaways": string[] (3-7 actionable or memorable conclusions),
- "flashcards": [{"q": string, "a": string}] (up to 10, testing the most important ideas)}`;
+{"reasoning": string,
+ "title": string,
+ "thesis": string (one sentence central point),
+ "keyFactors": string[] (5-10, ranked most important first, each self-contained and specific),
+ "takeaways": string[] (3-7 actionable/memorable conclusions),
+ "flashcards": [{"q": string, "a": string}] (up to 10)}`;
 }
 
 function promptFor(mode, tier) {
   if (mode === "extract") return EXTRACT_PROMPT;
+  if (mode === "outline") return OUTLINE_PROMPT;
   if (mode === "final") return finalPrompt(tier);
   return null;
 }
@@ -150,7 +178,8 @@ module.exports = async (req, res) => {
 
   const maxTokens =
     mode === "extract" ? 700 :
-    t === "long" ? 3600 :
+    mode === "outline" ? 1100 :
+    t === "long" ? 4200 :
     t === "medium" ? 2800 : 2200;
   const errors = [];
 
