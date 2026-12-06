@@ -87,7 +87,7 @@ function lensInstruction(lens) {
   return m[lens] || "";
 }
 
-function finalPrompt(tier, lens) {
+function finalPrompt(tier, lens, part) {
   const lensLine = lensInstruction(lens);
   const base = `You distil a transcript for a learner using the 80/20 rule: return only the ~20% that delivers ~80% of the value.
 ${RUBRIC}
@@ -97,20 +97,27 @@ The input may be a raw transcript, extracted notes, or notes plus an outline.
 Think briefly in "reasoning" (not shown to user) before answering, then return ONLY valid JSON, no markdown.`;
 
   if (tier === "long") {
-    return `${base}
-This is a LONG input (multi-hour / very large). Do NOT over-compress into a tiny summary. Give proportional coverage:
-- a global master distil
-- a part-by-part breakdown covering the full arc in order (each part gets its own 20%)
-- a signal map showing where the highest-value content was
+    // A long distil is produced by three separate calls so each one fits the
+    // serverless time budget. Each part returns only its own slice of the JSON.
+    const common = `${base}
+This is a LONG input (multi-hour / very large). You are producing ONE PART of a larger distil; other calls produce the rest, so do not try to summarise everything here. Keep proportional coverage across the full input.`;
+    if (part === "map") {
+      return `${common}
 Return exactly this shape:
-{"reasoning": string,
- "title": string,
+{"signalMap": [{"part": string, "value": "high"|"medium"|"low", "why": string}] (4-12 entries, in order, covering the full input),
+ "parts": [{"title": string, "range": string, "summary": string (1-2 sentences), "keyPoints": string[] (3-6 specific points)}] (4-12 parts, in order, covering the full arc)}`;
+    }
+    if (part === "cards") {
+      return `${common}
+Return exactly this shape:
+{"flashcards": [{"q": string, "a": string}] (16-24, covering the whole input)}`;
+    }
+    return `${common}
+Return exactly this shape:
+{"title": string,
  "thesis": string (one sentence central point),
  "keyFactors": string[] (8-15, ranked most important first, each self-contained and specific),
- "takeaways": string[] (6-10 actionable/memorable conclusions),
- "signalMap": [{"part": string, "value": "high"|"medium"|"low", "why": string}] (4-12 entries, in order),
- "parts": [{"title": string, "range": string, "summary": string (1-2 sentences), "keyPoints": string[] (3-6 specific points)}] (4-12 parts, in order),
- "flashcards": [{"q": string, "a": string}] (16-24, covering the whole video)}`;
+ "takeaways": string[] (6-10 actionable/memorable conclusions)}`;
   }
 
   if (tier === "medium") {
@@ -136,24 +143,36 @@ Return exactly this shape:
  "flashcards": [{"q": string, "a": string}] (up to 10)}`;
 }
 
-function promptFor(mode, tier, lens) {
+function promptFor(mode, tier, lens, part) {
   if (mode === "extract") return EXTRACT_PROMPT;
   if (mode === "outline") return OUTLINE_PROMPT;
   if (mode === "critique") return CRITIQUE_PROMPT;
   if (mode === "ask") return ASK_PROMPT;
-  if (mode === "final") return finalPrompt(tier, lens);
+  if (mode === "final") return finalPrompt(tier, lens, part);
   return null;
 }
 
+// Timeouts are injectable so tests can prove the first-token window without
+// waiting 25 real seconds. Production always uses the defaults.
+const TTFT_MS = Number(process.env.AI_TTFT_MS) || 25000;
+const IDLE_MS = Number(process.env.AI_IDLE_MS) || 15000;
+
 // Streams the completion and aborts on inactivity, not total time: a slow but
 // working model keeps going until the global deadline, while a hung one is
-// abandoned quickly so the next model gets a turn.
+// abandoned quickly so the next model gets a turn. Before the first token the
+// window is measured from the request start (TTFT_MS); after it, every chunk
+// must arrive within IDLE_MS. Re-arming with the idle window before the first
+// read would silently shrink the first-token window, so keep the two phases
+// distinct.
 async function callModel(model, system, text, maxTokens, deadline) {
   const ctl = new AbortController();
   let timer = null;
-  const arm = (ms) => { if (timer) clearTimeout(timer); timer = setTimeout(() => ctl.abort(), Math.max(500, ms)); };
+  const startedAt = Date.now();
+  let lastAt = startedAt;
+  let pieces = 0;
+  const arm = (ms) => { if (timer) clearTimeout(timer); timer = setTimeout(() => ctl.abort(), Math.max(0, ms)); };
   try {
-    arm(Math.min(deadline - Date.now() - 1000, 25000)); // cap on time-to-first-byte
+    arm(Math.min(deadline - Date.now() - 1000, TTFT_MS));
     const r = await fetch(URL_, {
       method: "POST",
       signal: ctl.signal,
@@ -178,10 +197,22 @@ async function callModel(model, system, text, maxTokens, deadline) {
     let buf = "", out = "";
     while (true) {
       const remaining = deadline - Date.now() - 1000;
-      if (remaining < 1500) { ctl.abort(); break; }
-      arm(Math.min(12000, remaining)); // idle timeout between chunks
+      if (remaining < 1500) {
+        ctl.abort();
+        const secs = ((Date.now() - (pieces ? lastAt : startedAt)) / 1000).toFixed(1);
+        return {
+          error: new Error("deadline"),
+          timeout: pieces
+            ? `timeout after ${secs}s (mid-stream, ${pieces} tokens)`
+            : `timeout after ${secs}s (before first token)`,
+        };
+      }
+      // First token: the whole TTFT window, counted from the request start.
+      // Afterwards: the idle window, re-armed per chunk.
+      arm(Math.min(remaining, pieces === 0 ? startedAt + TTFT_MS - Date.now() : IDLE_MS));
       const { done, value } = await reader.read();
       if (done) break;
+      lastAt = Date.now();
       buf += dec.decode(value, { stream: true });
       let nl;
       while ((nl = buf.indexOf("\n")) >= 0) {
@@ -193,12 +224,23 @@ async function callModel(model, system, text, maxTokens, deadline) {
         try {
           const ev = JSON.parse(payload);
           const delta = ev.choices?.[0]?.delta?.content;
-          if (delta) out += delta;
+          if (delta) { out += delta; pieces++; }
         } catch {}
       }
     }
     return { ok: true, out };
   } catch (e) {
+    // Some runtimes surface an abort as TypeError/DOMException rather than an
+    // AbortError, so the controller's own state is the source of truth.
+    if (e.name === "AbortError" || ctl.signal.aborted) {
+      const secs = ((Date.now() - (pieces ? lastAt : startedAt)) / 1000).toFixed(1);
+      return {
+        error: e,
+        timeout: pieces
+          ? `timeout after ${secs}s (mid-stream, ${pieces} tokens)`
+          : `timeout after ${secs}s (before first token)`,
+      };
+    }
     return { error: e };
   } finally {
     if (timer) clearTimeout(timer);
@@ -209,7 +251,7 @@ let discCache = { at: 0, list: [] };
 async function discover() {
   if (discCache.list.length && Date.now() - discCache.at < 10 * 60 * 1000) return discCache.list;
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 8000);
+  const timer = setTimeout(() => ctl.abort(), 4000);
   try {
     const r = await fetch("https://integrate.api.nvidia.com/v1/models", {
       signal: ctl.signal,
@@ -244,7 +286,7 @@ async function tryModels(list, system, text, maxTokens, errors, deadline) {
       errors.push(`${model}: ${res.status}${res.status === 404 || res.status === 410 ? " (retired)" : ""}`);
       continue;
     }
-    errors.push(`${model}: ${res.error?.name === "AbortError" ? "timeout" : res.error?.message}`);
+    errors.push(`${model}: ${res.timeout || res.error?.message || "failed"}`);
   }
   return null;
 }
@@ -261,17 +303,28 @@ module.exports = async (req, res) => {
   const { mode, text, tier, lens } = req.body || {};
   const t = ["short", "medium", "long"].includes(tier) ? tier : "short";
   const l = ["standard","actionable","mental_models","contrarian","quotes","study"].includes(lens) ? lens : "standard";
-  const system = promptFor(mode, t, l);
+  // Long distils are split across three calls (core / map / cards). An old
+  // client that sends no part gets the core slice instead of one oversized job.
+  let part = req.body?.part;
+  if (mode === "final") {
+    if (part == null || part === "") part = t === "long" ? "core" : undefined;
+    if (part !== undefined && !["core", "map", "cards"].includes(part))
+      return res.status(400).json({ error: "Bad part" });
+  } else {
+    part = undefined;
+  }
+  const system = promptFor(mode, t, l, part);
   if (!system || typeof text !== "string" || !text.trim())
     return res.status(400).json({ error: "Bad request" });
-  if (text.length > 40000) return res.status(413).json({ error: "Input too long" });
+  // Final calls get pre-capped notes; other modes (ask) legitimately send more.
+  if (text.length > (mode === "final" ? 20000 : 40000)) return res.status(413).json({ error: "Input too long" });
 
   const maxTokens =
     mode === "extract" ? 700 :
     mode === "outline" ? 1100 :
     mode === "critique" ? 700 :
     mode === "ask" ? 900 :
-    t === "long" ? 4200 :
+    t === "long" ? (part === "map" ? 1600 : part === "cards" ? 900 : 1200) :
     t === "medium" ? 2800 : 2200;
   const errors = [];
   // Hard budget: Vercel kills the function at maxDuration (60s). Finish before that.

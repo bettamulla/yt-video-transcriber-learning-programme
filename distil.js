@@ -203,7 +203,8 @@ function chunk(t, words = 2200) {
   return out;
 }
 
-// Reads a long transcript in parts (two at a time) and returns condensed notes.
+// Reads a long transcript in parts, one at a time: parallel calls queue behind
+// each other on the free tier, so sequential workers finish more reliably.
 async function compress(text) {
   const parts = chunk(text), out = new Array(parts.length);
   prog.setPartsTotal(parts.length);
@@ -218,7 +219,7 @@ async function compress(text) {
       setStatus(`Reading part ${Math.min(done + 1, parts.length)} of ${parts.length}...`);
     }
   }
-  await Promise.all(Array.from({ length: Math.min(2, parts.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(1, parts.length) }, worker));
   return out.map((o, i) => `[Part ${i + 1}]\n${o}`).join("\n");
 }
 
@@ -254,7 +255,7 @@ function finalInput(notes, outline) {
     `THESIS THREAD:\n${outline.thesisThread || ""}\n\n` +
     `MUST KEEP:\n${(outline.mustKeep || []).map(x => "- " + toText(x)).join("\n")}\n\n` +
     `SIGNAL MAP:\n${(outline.signalMap || []).map(s => `- [${s.value || "?"}] ${s.part || ""}: ${s.why || ""} ${s.focus ? "(focus: " + s.focus + ")" : ""}`).join("\n")}\n\nNOTES:\n`;
-  return head + notes.slice(0, Math.max(0, 39000 - head.length));
+  return head + notes.slice(0, Math.max(0, 18000 - head.length));
 }
 
 async function distil() {
@@ -277,7 +278,9 @@ async function distil() {
     if (willChunk) {
       prog.setStage("read", "Read parts", "Reading transcript in parts...");
       notes = await compress(t);
-      while (notes.length > 30000) {
+      // Keep the full arc: re-compress rather than truncating the tail, which
+      // would silently drop the end of a multi-hour video.
+      while (notes.length > 15000) {
         setStatus("Condensing notes further...");
         notes = await compress(notes);
       }
@@ -303,21 +306,48 @@ async function distil() {
     prog.setStage("distil", "Distil", `Distilling (${tierLabel(tier).toLowerCase()})...`);
     setStatus(`Distilling the key ideas (${tierLabel(tier).toLowerCase()})...`);
     const input = finalInput(notes, outline);
-    let j = parseJSON(await ai("final", input, tier, lens));
+    const split = tier === "long";
+    let j = parseJSON(await ai("final", input, tier, lens, split ? "core" : undefined));
+
+    // A long distil is three independent calls (core / map / cards), each with
+    // its own serverless time budget. A failed part keeps the others.
+    if (split) {
+      const merge = (extra) => {
+        if (!extra) return;
+        for (const [k, v] of Object.entries(extra)) {
+          if (k !== "reasoning" && v != null) j[k] = v;
+        }
+      };
+      for (const part of ["map", "cards"]) {
+        try {
+          setStatus(part === "map" ? "Mapping the signal..." : "Writing flashcards...");
+          merge(parseJSON(await ai("final", input, tier, lens, part)));
+        } catch (e) {
+          setStatus(`${part} pass failed (${e.message}); keeping the rest.`);
+        }
+      }
+    }
     if (outline && Array.isArray(outline.signalMap) && !Array.isArray(j.signalMap)) j.signalMap = outline.signalMap;
 
-    // Long inputs get an editor pass; failure keeps the first draft.
+    // Long inputs get an editor pass; failure keeps the first draft. A revise
+    // verdict re-runs only the core part, so the map and cards survive.
     if (tier === "long") {
       prog.setStage("critique", "Critique", "Checking quality...");
       try {
         const critique = parseJSON(await ai("critique", `SOURCE NOTES (excerpt):\n${notes.slice(0, 12000)}\n\nDRAFT DISTIL:\n${JSON.stringify(j)}`, tier));
         if (critique && critique.verdict === "revise") {
-          setStatus("Refining distil...");
+          setStatus("Refining the summary...");
           prog.setStage("critique", "Critique", "Refining weak spots...");
-          const revise = input +
-            `\n\nEDITOR FEEDBACK (fix these, keep schema identical):\nIssues: ${(critique.issues || []).join(" | ")}\nFixes: ${(critique.fixes || []).join(" | ")}\nMissing: ${(critique.missing || []).join(" | ")}\n\nDRAFT:\n${JSON.stringify(j)}`;
-          const revised = parseJSON(await ai("final", revise.slice(0, 39000), tier, lens));
-          if (revised && revised.title) j = revised;
+          const feedback =
+            `EDITOR FEEDBACK (fix these, keep schema identical):\n` +
+            `Issues: ${(critique.issues || []).join(" | ")}\n` +
+            `Fixes: ${(critique.fixes || []).join(" | ")}\n` +
+            `Missing: ${(critique.missing || []).join(" | ")}`;
+          const draft = JSON.stringify({ title: j.title, thesis: j.thesis, keyFactors: j.keyFactors, takeaways: j.takeaways });
+          const revised = parseJSON(await ai("final", input.slice(0, 12000) + "\n\n" + feedback + "\n\nDRAFT:\n" + draft, tier, lens, "core"));
+          if (revised) {
+            for (const k of ["title", "thesis", "keyFactors", "takeaways"]) if (revised[k]) j[k] = revised[k];
+          }
         }
         prog.doneStage("critique");
       } catch {

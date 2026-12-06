@@ -17,6 +17,22 @@ Paste a transcript, get the 20% that matters: key factors, takeaways, flashcards
 
 Keep this exact structure: `ai.js` must sit inside `api/`.
 
+## Tests
+
+No dependencies: Node's built-in runner.
+
+```sh
+node --test test/
+```
+
+The end-to-end harness serves the real app and runs the real `api/ai.js` handler with NVIDIA mocked at the fetch layer:
+
+```sh
+node test-support/e2e-server.js 4173
+```
+
+Then open http://localhost:4173/ and paste a transcript. `POST /__fail {"part":"map"}` simulates a failed split part; `POST /__reset` clears it.
+
 ## Vercel environment variables
 
 - `NVIDIA_API_KEY` (required)

@@ -87,12 +87,12 @@ const setSR = sr => localStorage.setItem("distilSR", JSON.stringify(sr));
 /* ---------- AI client ---------- */
 let pass = localStorage.getItem("pass") || "";
 
-async function ai(mode, text, tier, lens) {
+async function ai(mode, text, tier, lens, part) {
   for (let i = 0; i < 4; i++) {
     const r = await fetch("/api/ai", {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-passcode": pass },
-      body: JSON.stringify({ mode, text, tier, lens })
+      body: JSON.stringify({ mode, text, tier, lens, part })
     });
     if (r.status === 401) {
       const p = prompt("Passcode");
