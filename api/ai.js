@@ -5,7 +5,15 @@
 const URL_ = "https://integrate.api.nvidia.com/v1/chat/completions";
 const MODELS = (
   process.env.NVIDIA_MODELS ||
-  "meta/llama-3.3-70b-instruct,meta/llama-3.1-70b-instruct,nvidia/llama-3.1-nemotron-70b-instruct"
+  [
+    "meta/llama-3.3-70b-instruct",
+    "openai/gpt-oss-120b",
+    "nvidia/nemotron-3-ultra-550b-a55b",
+    "z-ai/glm-5.3-flash",
+    "deepseek-ai/deepseek-v4.1-flash",
+    "moonshotai/kimi-k3",
+    "nvidia/nemotron-3.5-bolt-e4b",
+  ].join(",")
 )
   .split(",")
   .map((s) => s.trim())
@@ -29,8 +37,11 @@ Keep numbers, names and specifics. Never invent anything the input does not supp
 };
 
 async function callModel(model, system, text, maxTokens) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 25000);
   const r = await fetch(URL_, {
     method: "POST",
+    signal: ctl.signal,
     headers: {
       Authorization: `Bearer ${process.env.NVIDIA_API_KEY}`,
       "Content-Type": "application/json",
@@ -45,7 +56,43 @@ async function callModel(model, system, text, maxTokens) {
       ],
     }),
   });
+  clearTimeout(timer);
   return r;
+}
+
+async function discover() {
+  try {
+    const r = await fetch("https://integrate.api.nvidia.com/v1/models", {
+      headers: { Authorization: `Bearer ${process.env.NVIDIA_API_KEY}` },
+    });
+    if (!r.ok) return [];
+    const d = await r.json();
+    const bad = /embed|rerank|guard|safety|reward|vision|-vl|clip|parse|retriev|riva|fugatto|cosmos|stable|flux|image|asr|tts|speech|code-?gemma|bge/i;
+    const good = /instruct|chat|gpt-oss|glm|kimi|deepseek|nemotron|llama|qwen|mistral|flash/i;
+    return (d.data || []).map((m) => m.id).filter((id) => good.test(id) && !bad.test(id));
+  } catch {
+    return [];
+  }
+}
+
+async function tryModels(list, mode, text, maxTokens, errors) {
+  for (const model of list) {
+    try {
+      const r = await callModel(model, PROMPTS[mode], text, maxTokens);
+      if (r.ok) {
+        const d = await r.json();
+        const out = d.choices?.[0]?.message?.content;
+        if (out && out.trim()) return { out, model };
+        errors.push(`${model}: empty`);
+        continue;
+      }
+      errors.push(`${model}: ${r.status}`);
+      if (r.status === 401 || r.status === 403) return { fatal: "NVIDIA rejected the API key" };
+    } catch (e) {
+      errors.push(`${model}: ${e.name === "AbortError" ? "timeout" : e.message}`);
+    }
+  }
+  return null;
 }
 
 module.exports = async (req, res) => {
@@ -63,29 +110,17 @@ module.exports = async (req, res) => {
   if (text.length > 40000) return res.status(413).json({ error: "Input too long" });
 
   const maxTokens = mode === "extract" ? 700 : 2200;
-  let lastErr = "No model responded";
-  let status = 502;
+  const errors = [];
 
-  for (const model of MODELS) {
-    try {
-      const r = await callModel(model, PROMPTS[mode], text, maxTokens);
-      if (r.ok) {
-        const d = await r.json();
-        const out = d.choices?.[0]?.message?.content;
-        if (out) return res.status(200).json({ text: out, model });
-        lastErr = "Empty response";
-        continue;
-      }
-      status = r.status;
-      lastErr = `${model}: HTTP ${r.status}`;
-      if (r.status === 401 || r.status === 403)
-        return res.status(500).json({ error: "NVIDIA rejected the API key" });
-      if (r.status === 402)
-        return res.status(402).json({ error: "NVIDIA free credits exhausted" });
-      // 404 / 400 / 429 / 5xx: try the next model
-    } catch (e) {
-      lastErr = `${model}: ${e.message}`;
-    }
+  let hit = await tryModels(MODELS, mode, text, maxTokens, errors);
+  if (!hit) {
+    const extra = (await discover()).filter((m) => !MODELS.includes(m)).slice(0, 8);
+    if (extra.length) hit = await tryModels(extra, mode, text, maxTokens, errors);
   }
-  return res.status(status === 429 ? 429 : 502).json({ error: lastErr });
+  if (hit?.fatal) return res.status(500).json({ error: hit.fatal });
+  if (hit) return res.status(200).json({ text: hit.out, model: hit.model });
+
+  const joined = errors.join(" | ");
+  const code = /: 429/.test(joined) ? 429 : 502;
+  return res.status(code).json({ error: "All models failed -> " + joined });
 };

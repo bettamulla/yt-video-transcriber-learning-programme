@@ -3,47 +3,271 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Distil</title>
+<title>Distil — Learn the 20% that matters</title>
+<meta name="description" content="Paste a transcript and get the key ideas, takeaways, and flashcards.">
 <style>
-  :root{--bg:#0e0e10;--panel:#17171a;--line:#2a2a30;--text:#ececf0;--mute:#9a9aa5;--acc:#8ab4ff}
+  :root{
+    --bg:#f6f7fb;
+    --surface:#ffffff;
+    --surface-2:#f0f2f8;
+    --line:#e3e6ef;
+    --text:#1f2430;
+    --mute:#6b7285;
+    --acc:#4255ff;
+    --acc-soft:#eef1ff;
+    --acc-2:#2f3fd6;
+    --good:#1f9d63;
+    --danger:#d94a4a;
+    --radius:16px;
+    --shadow:0 2px 8px rgba(31,36,48,.06), 0 1px 2px rgba(31,36,48,.04);
+  }
   *{box-sizing:border-box}
-  body{margin:0;background:var(--bg);color:var(--text);font:16px/1.6 system-ui,sans-serif}
-  main{max-width:820px;margin:0 auto;padding:32px 20px 80px}
-  h1{margin:0 0 4px;font-size:24px} .sub{color:var(--mute);margin:0 0 20px}
-  textarea{width:100%;min-height:200px;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:14px;font:inherit;resize:vertical}
-  button{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px 16px;cursor:pointer;font:inherit}
-  button.primary{background:var(--acc);color:#0b1020;border-color:var(--acc);font-weight:600}
-  button:disabled{opacity:.5;cursor:wait}
-  .row{display:flex;gap:8px;align-items:center;margin:12px 0;flex-wrap:wrap}
-  #status{color:var(--mute)} #err{color:#ff8a8a}
-  section.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin:16px 0}
-  h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--acc);margin:0 0 10px}
-  ol,ul{margin:0;padding-left:22px} li{margin:6px 0}
-  .thesis{font-size:18px}
-  .fc{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px}
-  .flash{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:14px;min-height:96px;cursor:pointer;display:flex;align-items:center}
-  .flash .a{color:var(--acc)} .hint{color:var(--mute);font-size:13px}
-  .lib li{display:flex;justify-content:space-between;gap:10px}
-  .lib a{color:var(--text);cursor:pointer;text-decoration:underline}
-  .lib .x{color:var(--mute);cursor:pointer}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 "DM Sans", "Avenir Next", "Segoe UI", system-ui, -apple-system, sans-serif; -webkit-font-smoothing:antialiased}
+  a{color:inherit}
+
+  /* Top bar */
+  .topbar{
+    position:sticky; top:0; z-index:20;
+    background:rgba(246,247,251,.92);
+    backdrop-filter:saturate(140%) blur(10px);
+    border-bottom:1px solid rgba(227,230,239,.8);
+  }
+  .topbar-inner{
+    max-width:980px; margin:0 auto; padding:14px 20px;
+    display:flex; align-items:center; justify-content:space-between; gap:16px;
+  }
+  .brand{display:flex; align-items:center; gap:10px; text-decoration:none; font-weight:800; letter-spacing:-.02em}
+  .logo{
+    width:34px; height:34px; border-radius:10px; background:var(--acc); color:#fff;
+    display:grid; place-items:center; font-size:18px; font-weight:800; flex:0 0 auto;
+    box-shadow:0 4px 10px rgba(66,85,255,.28);
+  }
+  .brand-name{font-size:22px; color:#1a1f2e}
+  .brand-name span{color:var(--acc)}
+  .top-actions{display:flex; align-items:center; gap:10px}
+  .pill{
+    display:inline-flex; align-items:center; gap:8px;
+    padding:9px 14px; border-radius:999px; border:1px solid var(--line);
+    background:var(--surface); color:var(--text); font-size:14px; font-weight:600;
+    cursor:pointer; text-decoration:none;
+  }
+  .pill:hover{border-color:#cfd5e6; background:#fafbff}
+  .pill.primary{background:var(--acc); color:#fff; border-color:var(--acc)}
+  .pill.primary:hover{background:var(--acc-2)}
+
+  /* Layout */
+  .wrap{max-width:980px; margin:0 auto; padding:28px 20px 72px}
+
+  /* Hero */
+  .hero{padding:18px 4px 10px; max-width:760px}
+  .eyebrow{
+    display:inline-flex; align-items:center; gap:8px;
+    font-size:12px; font-weight:800; letter-spacing:.1em; text-transform:uppercase;
+    color:var(--acc); margin-bottom:14px;
+  }
+  .eyebrow::before{content:""; width:18px; height:3px; border-radius:3px; background:var(--acc); display:inline-block}
+  h1{
+    margin:0; font-size:clamp(34px, 7vw, 56px); line-height:1.06; letter-spacing:-.035em; color:#141926;
+    max-width:760px;
+  }
+  .hero p{margin:16px 0 0; font-size:18px; color:var(--mute); max-width:640px; line-height:1.7}
+  .hero-points{display:flex; flex-wrap:wrap; gap:10px 18px; margin-top:22px; padding:0; list-style:none}
+  .hero-points li{display:flex; align-items:center; gap:8px; color:#4e5668; font-size:14px; font-weight:600}
+  .dot{width:7px; height:7px; border-radius:50%; background:#b9c3ff; flex:0 0 auto}
+
+  /* Workspace card */
+  .workspace{margin-top:28px; display:grid; grid-template-columns:1fr; gap:18px}
+  .panel{
+    background:var(--surface); border:1px solid var(--line); border-radius:var(--radius);
+    box-shadow:var(--shadow);
+  }
+  .panel-head{
+    padding:18px 20px 0; display:flex; align-items:flex-start; justify-content:space-between; gap:16px; flex-wrap:wrap;
+  }
+  .panel-title{margin:0; font-size:15px; font-weight:800; color:#1e2432}
+  .panel-sub{margin:4px 0 0; font-size:14px; color:var(--mute)}
+  .meta-chip{
+    font-size:12px; font-weight:700; color:#5a6380; background:var(--surface-2);
+    padding:7px 10px; border-radius:999px; border:1px solid #e8ebf3; white-space:nowrap;
+  }
+  .input-wrap{padding:16px 20px 20px}
+  textarea{
+    width:100%; min-height:240px; resize:vertical;
+    background:#fbfcff; color:var(--text);
+    border:1px solid #dbe0ec; border-radius:14px;
+    padding:16px; font:inherit; line-height:1.7;
+    outline:none; transition:border-color .15s, box-shadow .15s;
+  }
+  textarea::placeholder{color:#98a1b6}
+  textarea:focus{border-color:#9aa8ff; box-shadow:0 0 0 4px rgba(66,85,255,.08)}
+
+  .row{display:flex; gap:10px; align-items:center; margin-top:14px; flex-wrap:wrap}
+  button{
+    background:var(--surface); color:var(--text); border:1px solid var(--line);
+    border-radius:10px; padding:11px 16px; cursor:pointer; font:inherit; font-size:15px; font-weight:700;
+    transition:background .15s, border-color .15s, transform .02s;
+  }
+  button:hover{background:#fafbff; border-color:#cfd5e6}
+  button:active{transform:translateY(1px)}
+  button.primary{background:var(--acc); color:#fff; border-color:var(--acc); box-shadow:0 4px 12px rgba(66,85,255,.2)}
+  button.primary:hover{background:var(--acc-2)}
+  button:disabled{opacity:.55; cursor:wait; transform:none}
+  .btn-ghost{background:transparent; border-color:transparent; color:var(--mute); padding-left:10px; padding-right:10px}
+  .btn-ghost:hover{background:#f3f5fa; border-color:#eef0f5; color:var(--text)}
+
+  #status{color:var(--mute); font-size:14px; min-height:1.2em; padding-left:4px}
+  #err{color:var(--danger); font-size:14px; margin-top:10px; min-height:1.2em}
+  #err:empty{display:none}
+
+  /* Results */
+  #result{margin-top:8px}
+  .result-header{margin:28px 4px 14px}
+  .result-header h2{margin:0; font-size:24px; letter-spacing:-.02em; color:#171c28}
+  .result-header p{margin:6px 0 0; color:var(--mute); font-size:15px}
+
+  .card{
+    background:var(--surface); border:1px solid var(--line); border-radius:var(--radius);
+    padding:22px 22px; margin:14px 0; box-shadow:var(--shadow);
+  }
+  .card-label{
+    display:inline-block; margin:0 0 12px;
+    font-size:12px; font-weight:800; letter-spacing:.1em; text-transform:uppercase; color:var(--acc);
+  }
+  .summary-title{margin:0 0 10px; font-size:28px; line-height:1.2; letter-spacing:-.02em; color:#161b27}
+  .thesis{font-size:18px; line-height:1.75; color:#333a4a; margin:0}
+
+  ol,ul{margin:0; padding-left:22px}
+  li{margin:10px 0; color:#2f3645; line-height:1.7}
+  ol li::marker{color:var(--acc); font-weight:800}
+  ul li::marker{color:#8a93ad}
+
+  /* Flashcards */
+  .fc{display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:14px; margin-top:4px}
+  .flash{
+    background:linear-gradient(180deg,#ffffff 0%, #f8f9ff 100%);
+    border:1px solid #dfe4f5; border-radius:14px; padding:20px;
+    min-height:150px; cursor:pointer;
+    display:flex; flex-direction:column; justify-content:space-between; gap:14px;
+    transition:transform .12s, box-shadow .15s, border-color .15s;
+    position:relative;
+  }
+  .flash:hover{transform:translateY(-2px); box-shadow:0 8px 18px rgba(66,85,255,.1); border-color:#c9d2ff}
+  .flash:focus-visible{outline:3px solid rgba(66,85,255,.2); outline-offset:2px}
+  .flash-tag{
+    font-size:11px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:#7a84a3;
+  }
+  .flash.a .flash-tag{color:var(--acc)}
+  .flash-text{font-size:16px; line-height:1.6; color:#202636; font-weight:600}
+  .flash.a{
+    background:linear-gradient(180deg,#f3f5ff 0%, #eef2ff 100%);
+    border-color:#c5ceff;
+  }
+  .flash.a .flash-text{color:#27307a}
+  .flash-hint{font-size:12px; color:#8a91a8; font-weight:600}
+  .hint{color:var(--mute); font-size:13px; margin:14px 2px 0}
+
+  /* Action row under results */
+  .actions-bar{display:flex; gap:10px; align-items:center; margin:6px 0 0; flex-wrap:wrap}
+  .save-note{color:var(--good); font-size:14px; font-weight:600; min-height:1.2em}
+
+  /* Library */
+  .lib{margin-top:22px}
+  .lib-head{display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:10px}
+  .lib-count{font-size:13px; color:var(--mute); font-weight:600}
+  .lib ul{list-style:none; padding:0; margin:0}
+  .lib li{
+    display:flex; justify-content:space-between; align-items:center; gap:14px;
+    padding:14px 0; border-bottom:1px solid #eaecf2; margin:0;
+  }
+  .lib li:last-child{border-bottom:none; padding-bottom:2px}
+  .lib a{
+    color:#1f2636; cursor:pointer; text-decoration:none; font-weight:700; line-height:1.4;
+  }
+  .lib a:hover{color:var(--acc); text-decoration:underline; text-underline-offset:3px}
+  .lib .x{color:#8a90a3; cursor:pointer; font-size:13px; font-weight:700; padding:6px 0 6px 10px; white-space:nowrap}
+  .lib .x:hover{color:var(--danger)}
+
+  /* Footer note */
+  .foot-note{margin-top:28px; color:#8a90a3; font-size:13px; text-align:center; padding:0 10px}
+
+  @media (max-width: 680px){
+    .topbar-inner{padding:12px 16px}
+    .wrap{padding:20px 16px 56px}
+    .hero{padding-top:10px}
+    .hero p{font-size:17px}
+    .panel-head,.input-wrap{padding-left:16px; padding-right:16px}
+    .card{padding:18px 16px}
+    textarea{min-height:220px}
+    .top-actions .hide-mobile{display:none}
+    .summary-title{font-size:24px}
+  }
 </style>
 </head>
 <body>
-<main>
-  <h1>Distil</h1>
-  <p class="sub">Paste a transcript. Get the 20% that matters.</p>
-  <textarea id="in" placeholder="Paste transcript here..."></textarea>
-  <div class="row">
-    <button id="go" class="primary">Distil</button>
-    <button id="file">Import file</button>
-    <input id="fin" type="file" accept=".txt,.srt,.vtt,.md,text/plain" multiple hidden>
-    <button id="clear">Clear</button>
-    <span id="status"></span>
-  </div>
-  <div id="err"></div>
-  <div id="result"></div>
-  <section class="card lib" id="libcard" hidden><h2>Saved</h2><ul id="lib"></ul></section>
-</main>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#" onclick="window.scrollTo({top:0,behavior:'smooth'}); return false;" aria-label="Distil home">
+        <div class="logo" aria-hidden="true">D</div>
+        <div class="brand-name">distil<span>.</span></div>
+      </a>
+      <div class="top-actions">
+        <span class="pill hide-mobile" style="cursor:default;">Study smarter</span>
+        <button class="pill primary" id="newBtn" type="button">New distil</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <div class="eyebrow">80/20 learning</div>
+      <h1>Learn the 20% that matters.</h1>
+      <p>Paste a lecture or video transcript and Distil turns it into the key ideas, takeaways, and flashcards you actually need to remember.</p>
+      <ul class="hero-points" aria-label="Highlights">
+        <li><span class="dot" aria-hidden="true"></span>Key factors, ranked</li>
+        <li><span class="dot" aria-hidden="true"></span>Actionable takeaways</li>
+        <li><span class="dot" aria-hidden="true"></span>Flashcards for recall</li>
+      </ul>
+    </section>
+
+    <section class="workspace">
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <p class="panel-title">Paste your transcript</p>
+            <p class="panel-sub">Drop in text, or import a .txt, .srt, or .vtt file.</p>
+          </div>
+          <div class="meta-chip" id="charMeta">Ready when you are</div>
+        </div>
+        <div class="input-wrap">
+          <textarea id="in" placeholder="Paste transcript here..."></textarea>
+          <div class="row">
+            <button id="go" class="primary" type="button">Distil it</button>
+            <button id="file" type="button">Import file</button>
+            <input id="fin" type="file" accept=".txt,.srt,.vtt,.md,text/plain" multiple hidden>
+            <button id="clear" class="btn-ghost" type="button">Clear</button>
+            <span id="status" aria-live="polite"></span>
+          </div>
+          <div id="err" role="alert"></div>
+        </div>
+      </div>
+    </section>
+
+    <div id="result"></div>
+
+    <section class="card lib" id="libcard" hidden>
+      <div class="lib-head">
+        <div>
+          <span class="card-label" style="margin-bottom:6px;">Your library</span>
+          <p class="panel-title" style="margin:0;">Saved distils</p>
+        </div>
+        <span class="lib-count" id="libCount"></span>
+      </div>
+      <ul id="lib"></ul>
+    </section>
+
+    <p class="foot-note">Distil extracts the highest-value ideas from what you provide. It doesn’t invent content.</p>
+  </main>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -53,6 +277,12 @@ let current = null;
 const setStatus = t => $("status").textContent = t;
 const setErr = t => $("err").textContent = t || "";
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function updateMeta() {
+  const n = $("in").value.trim().length;
+  $("charMeta").textContent = n ? n.toLocaleString() + " characters" : "Ready when you are";
+}
+$("in").addEventListener("input", updateMeta);
 
 async function ai(mode, text) {
   for (let i = 0; i < 4; i++) {
@@ -102,17 +332,18 @@ function parseJSON(raw) {
 async function distil() {
   const t = $("in").value.trim();
   setErr("");
-  if (t.length < 300) return setErr("Paste a longer transcript.");
+  if (t.length < 300) return setErr("Paste a longer transcript (at least a few paragraphs).");
   $("go").disabled = true;
   try {
     let notes = t;
     if (t.length > 14000) notes = await compress(t);
     while (notes.length > 30000) notes = await compress(notes);
-    setStatus("Distilling...");
+    setStatus("Distilling the key ideas...");
     const j = parseJSON(await ai("final", notes));
     current = j;
     render(j);
     setStatus("");
+    document.getElementById("result").scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (e) {
     setErr("Failed: " + e.message);
     setStatus("");
@@ -127,27 +358,49 @@ function el(tag, props = {}, kids = []) {
   return n;
 }
 function list(tag, items) { return el(tag, {}, (items || []).map(x => el("li", { textContent: x }))); }
-function card(title, body) { return el("section", { className: "card" }, [el("h2", { textContent: title }), body]); }
+function card(label, body, titleText) {
+  const kids = [el("div", { className: "card-label", textContent: label })];
+  if (titleText) kids.push(el("h3", { className: "summary-title", textContent: titleText }));
+  kids.push(body);
+  return el("section", { className: "card" }, kids);
+}
 
 function render(j) {
   const r = $("result");
   r.replaceChildren();
-  r.append(card(j.title || "Summary", el("div", { className: "thesis", textContent: j.thesis || "" })));
-  r.append(card("Key factors", list("ol", j.keyFactors)));
-  r.append(card("Takeaways", list("ul", j.takeaways)));
+  r.append(el("div", { className: "result-header" }, [
+    el("h2", { textContent: "Your distil" }),
+    el("p", { textContent: "The highest-value ideas from this transcript." })
+  ]));
+  r.append(card("Summary", el("p", { className: "thesis", textContent: j.thesis || "" }), j.title || "Untitled"));
+  r.append(card("Key factors", list("ol", j.keyFactors || [])));
+  r.append(card("Takeaways", list("ul", j.takeaways || [])));
   if (j.flashcards && j.flashcards.length) {
     const g = el("div", { className: "fc" });
-    j.flashcards.forEach(c => {
-      const f = el("div", { className: "flash", textContent: c.q });
+    j.flashcards.forEach((c, idx) => {
+      const tag = el("div", { className: "flash-tag", textContent: "Question" });
+      const text = el("div", { className: "flash-text", textContent: c.q });
+      const hint = el("div", { className: "flash-hint", textContent: "Tap to flip" });
+      const f = el("button", { className: "flash", type: "button", "aria-label": "Flashcard " + (idx + 1) });
+      f.append(tag, text, hint);
       let shown = false;
-      f.onclick = () => { shown = !shown; f.textContent = shown ? c.a : c.q; f.classList.toggle("a", shown); };
+      f.onclick = () => {
+        shown = !shown;
+        tag.textContent = shown ? "Answer" : "Question";
+        text.textContent = shown ? c.a : c.q;
+        hint.textContent = shown ? "Tap to show question" : "Tap to flip";
+        f.classList.toggle("a", shown);
+      };
       g.append(f);
     });
-    r.append(card("Flashcards", el("div", {}, [g, el("p", { className: "hint", textContent: "Click a card to flip it." })])));
+    const wrap = el("div", {}, [g, el("p", { className: "hint", textContent: "Tap a card to reveal the answer." })]);
+    r.append(card("Flashcards", wrap));
   }
-  const bar = el("div", { className: "row" }, [
-    el("button", { textContent: "Copy", onclick: copyIt }),
-    el("button", { textContent: "Save", onclick: saveIt })
+  const saveNote = el("span", { className: "save-note", id: "saveNote" });
+  const bar = el("div", { className: "actions-bar" }, [
+    el("button", { textContent: "Copy summary", type: "button", onclick: copyIt }),
+    el("button", { textContent: "Save to library", type: "button", className: "primary", onclick: saveIt }),
+    saveNote
   ]);
   r.append(bar);
 }
@@ -157,7 +410,12 @@ function asText(j) {
     (j.keyFactors || []).map((x, i) => `${i + 1}. ${x}`).join("\n") +
     `\n\nTAKEAWAYS\n` + (j.takeaways || []).map(x => `- ${x}`).join("\n");
 }
-function copyIt() { if (current) navigator.clipboard.writeText(asText(current)); }
+function copyIt() {
+  if (!current) return;
+  navigator.clipboard.writeText(asText(current)).then(() => {
+    const n = $("saveNote"); if (n) { n.textContent = "Copied."; setTimeout(() => { if (n.textContent === "Copied.") n.textContent = ""; }, 1800); }
+  }).catch(() => {});
+}
 
 const getLib = () => { try { return JSON.parse(localStorage.getItem("sets") || "[]"); } catch { return []; } };
 function saveIt() {
@@ -166,14 +424,18 @@ function saveIt() {
   l.unshift({ id: Date.now(), data: current });
   localStorage.setItem("sets", JSON.stringify(l));
   drawLib();
+  const n = $("saveNote"); if (n) { n.textContent = "Saved to your library."; setTimeout(() => { if (n.textContent === "Saved to your library.") n.textContent = ""; }, 2000); }
 }
 function drawLib() {
   const l = getLib(), ul = $("lib");
   $("libcard").hidden = !l.length;
+  $("libCount").textContent = l.length ? (l.length + (l.length === 1 ? " item" : " items")) : "";
   ul.replaceChildren(...l.map(s => el("li", {}, [
-    el("a", { textContent: s.data.title || "Untitled", onclick: () => { current = s.data; render(s.data); window.scrollTo(0, 0); } }),
-    el("span", { className: "x", textContent: "delete", onclick: () => {
-      localStorage.setItem("sets", JSON.stringify(getLib().filter(x => x.id !== s.id))); drawLib(); } })
+    el("a", { textContent: s.data.title || "Untitled", href: "#", onclick: (e) => { e.preventDefault(); current = s.data; render(s.data); window.scrollTo({top: document.getElementById("result").offsetTop - 80, behavior: "smooth"}); } }),
+    el("span", { className: "x", textContent: "Remove", role: "button", tabindex: "0", onclick: () => {
+      localStorage.setItem("sets", JSON.stringify(getLib().filter(x => x.id !== s.id))); drawLib(); },
+      onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); localStorage.setItem("sets", JSON.stringify(getLib().filter(x => x.id !== s.id))); drawLib(); } }
+    })
   ])));
 }
 
@@ -194,7 +456,8 @@ async function load(files) {
     all.push(/\.(srt|vtt)$/i.test(f.name) ? clean(t) : t.trim());
   }
   $("in").value = all.join("\n\n");
-  setStatus("Loaded " + files.length + " file" + (files.length > 1 ? "s" : ""));
+  updateMeta();
+  setStatus("Loaded " + files.length + " file" + (files.length > 1 ? "s" : "") + ".");
 }
 $("file").onclick = () => $("fin").click();
 $("fin").onchange = e => { load([...e.target.files]); e.target.value = ""; };
@@ -202,8 +465,10 @@ $("in").ondragover = e => e.preventDefault();
 $("in").ondrop = e => { e.preventDefault(); load([...e.dataTransfer.files]); };
 
 $("go").onclick = distil;
-$("clear").onclick = () => { $("in").value = ""; $("result").replaceChildren(); setErr(""); setStatus(""); };
+$("clear").onclick = () => { $("in").value = ""; $("result").replaceChildren(); setErr(""); setStatus(""); updateMeta(); };
+$("newBtn").onclick = () => { window.scrollTo({top:0, behavior:"smooth"}); $("in").focus(); };
 drawLib();
+updateMeta();
 </script>
 </body>
 </html>
