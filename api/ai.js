@@ -19,45 +19,82 @@ const MODELS = (
   .map((s) => s.trim())
   .filter(Boolean);
 
-const PROMPTS = {
-  extract: `You compress transcript excerpts for a learner applying the Pareto principle.
+const EXTRACT_PROMPT = `You compress transcript excerpts for a learner applying the Pareto principle.
 From the excerpt, keep ONLY the highest-value ideas: core claims, facts, numbers, frameworks, causal explanations, actionable advice.
 Skip filler, greetings, sponsor reads, repetition and anecdotes with no lesson.
-Output at most 8 terse bullets, each starting with "- ". No preamble.`,
+Output at most 8 terse bullets, each starting with "- ". No preamble.`;
 
-  final: `You distil a video for a learner using the 80/20 rule: return only the ~20% of content that delivers ~80% of the value.
+function finalPrompt(tier) {
+  const base = `You distil a video for a learner using the 80/20 rule: return only the ~20% of content that delivers ~80% of the value.
 The input is either a raw transcript or ordered bullet notes extracted from one.
-Return ONLY valid JSON, no markdown, in exactly this shape:
+Keep numbers, names and specifics. Never invent anything the input does not support.
+Return ONLY valid JSON, no markdown.`;
+
+  if (tier === "long") {
+    return `${base}
+This is a LONG input (multi-hour / very large transcript). Do NOT over-compress into a tiny summary. Give proportional coverage:
+- a global master distil
+- a part-by-part breakdown that covers the full arc in order (each part gets its own 20%)
+Return exactly this shape:
+{"title": string (short, inferred),
+ "thesis": string (one sentence: the video's central point),
+ "keyFactors": string[] (8-15 items, ranked most important first, each a self-contained sentence),
+ "takeaways": string[] (6-10 actionable or memorable conclusions),
+ "flashcards": [{"q": string, "a": string}] (16-24, testing the most important ideas across the whole video),
+ "parts": [{"title": string, "range": string (e.g. "Part 1" or time/topic range if known), "summary": string (1-2 sentences), "keyPoints": string[] (3-6 bullets worth of sentences)}] (4-12 parts, in order)}`;
+  }
+
+  if (tier === "medium") {
+    return `${base}
+This is a MEDIUM input. Give slightly expanded coverage.
+Return exactly this shape:
+{"title": string (short, inferred),
+ "thesis": string (one sentence: the video's central point),
+ "keyFactors": string[] (7-14 items, ranked most important first, each a self-contained sentence),
+ "takeaways": string[] (5-10 actionable or memorable conclusions),
+ "flashcards": [{"q": string, "a": string}] (12-18, testing the most important ideas)}`;
+  }
+
+  return `${base}
+Return exactly this shape:
 {"title": string (short, inferred),
  "thesis": string (one sentence: the video's central point),
  "keyFactors": string[] (5-10 items, ranked most important first, each a self-contained sentence),
  "takeaways": string[] (3-7 actionable or memorable conclusions),
- "flashcards": [{"q": string, "a": string}] (up to 10, testing the most important ideas)}
-Keep numbers, names and specifics. Never invent anything the input does not support.`,
-};
+ "flashcards": [{"q": string, "a": string}] (up to 10, testing the most important ideas)}`;
+}
+
+function promptFor(mode, tier) {
+  if (mode === "extract") return EXTRACT_PROMPT;
+  if (mode === "final") return finalPrompt(tier);
+  return null;
+}
 
 async function callModel(model, system, text, maxTokens) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 25000);
-  const r = await fetch(URL_, {
-    method: "POST",
-    signal: ctl.signal,
-    headers: {
-      Authorization: `Bearer ${process.env.NVIDIA_API_KEY}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      model,
-      temperature: 0.2,
-      max_tokens: maxTokens,
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: text },
-      ],
-    }),
-  });
-  clearTimeout(timer);
-  return r;
+  try {
+    const r = await fetch(URL_, {
+      method: "POST",
+      signal: ctl.signal,
+      headers: {
+        Authorization: `Bearer ${process.env.NVIDIA_API_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model,
+        temperature: 0.2,
+        max_tokens: maxTokens,
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: text },
+        ],
+      }),
+    });
+    return r;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function discover() {
@@ -75,10 +112,10 @@ async function discover() {
   }
 }
 
-async function tryModels(list, mode, text, maxTokens, errors) {
+async function tryModels(list, system, text, maxTokens, errors) {
   for (const model of list) {
     try {
-      const r = await callModel(model, PROMPTS[mode], text, maxTokens);
+      const r = await callModel(model, system, text, maxTokens);
       if (r.ok) {
         const d = await r.json();
         const out = d.choices?.[0]?.message?.content;
@@ -104,21 +141,26 @@ module.exports = async (req, res) => {
   if (pass && req.headers["x-passcode"] !== pass)
     return res.status(401).json({ error: "Wrong passcode" });
 
-  const { mode, text } = req.body || {};
-  if (!PROMPTS[mode] || typeof text !== "string" || !text.trim())
+  const { mode, text, tier } = req.body || {};
+  const t = ["short", "medium", "long"].includes(tier) ? tier : "short";
+  const system = promptFor(mode, t);
+  if (!system || typeof text !== "string" || !text.trim())
     return res.status(400).json({ error: "Bad request" });
   if (text.length > 40000) return res.status(413).json({ error: "Input too long" });
 
-  const maxTokens = mode === "extract" ? 700 : 2200;
+  const maxTokens =
+    mode === "extract" ? 700 :
+    t === "long" ? 3600 :
+    t === "medium" ? 2800 : 2200;
   const errors = [];
 
-  let hit = await tryModels(MODELS, mode, text, maxTokens, errors);
+  let hit = await tryModels(MODELS, system, text, maxTokens, errors);
   if (!hit) {
     const extra = (await discover()).filter((m) => !MODELS.includes(m)).slice(0, 8);
-    if (extra.length) hit = await tryModels(extra, mode, text, maxTokens, errors);
+    if (extra.length) hit = await tryModels(extra, system, text, maxTokens, errors);
   }
   if (hit?.fatal) return res.status(500).json({ error: hit.fatal });
-  if (hit) return res.status(200).json({ text: hit.out, model: hit.model });
+  if (hit) return res.status(200).json({ text: hit.out, model: hit.model, tier: t });
 
   const joined = errors.join(" | ");
   const code = /: 429/.test(joined) ? 429 : 502;
