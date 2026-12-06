@@ -19,6 +19,16 @@ const MODELS = (
   .map((s) => s.trim())
   .filter(Boolean);
 
+function cheapScore(id) {
+  const s = id.toLowerCase();
+  let n = 0;
+  if (s.includes("flash")) n -= 4;
+  if (s.includes("lite") || s.includes("mini") || s.includes("small")) n -= 3;
+  if (s.includes("8b") || s.includes("7b")) n -= 2;
+  if (s.includes("70b") || s.includes("120b") || s.includes("ultra")) n += 2;
+  return n;
+}
+
 const RUBRIC = `Quality bar:
 - SPECIFIC: keep numbers, names, mechanisms, thresholds, examples.
 - NON-OBVIOUS: capture insights a skimmer would miss, not topic labels.
@@ -43,6 +53,17 @@ Return ONLY valid JSON, no markdown:
  "signalMap": [{"part": string, "value": "high"|"medium"|"low", "why": string, "focus": string}] (cover the full input in order),
  "mustKeep": string[] (8-16 concrete facts/claims/numbers/names that must survive into the final distil)}
 The signal map should honestly show where the real value is (high) vs setup/repetition/low-value sections (low).`;
+
+const CRITIQUE_PROMPT = `You are a strict editor for a Pareto (80/20) distillation.
+${RUBRIC}
+${ANTIPATTERNS}
+Given SOURCE NOTES and a DRAFT DISTIL (JSON), check for: unsupported claims, vagueness, duplicates, missed high-value specifics, and weak takeaways.
+Return ONLY valid JSON, no markdown:
+{"verdict":"pass"|"revise",
+ "issues": string[] (max 8),
+ "fixes": string[] (max 8 concrete fix instructions),
+ "missing": string[] (max 6 important missing specifics)} 
+Be harsh but fair. If it's already strong and grounded, return verdict "pass".`;
 
 function finalPrompt(tier) {
   const base = `You distil a transcript for a learner using the 80/20 rule: return only the ~20% that delivers ~80% of the value.
@@ -94,6 +115,7 @@ Return exactly this shape:
 function promptFor(mode, tier) {
   if (mode === "extract") return EXTRACT_PROMPT;
   if (mode === "outline") return OUTLINE_PROMPT;
+  if (mode === "critique") return CRITIQUE_PROMPT;
   if (mode === "final") return finalPrompt(tier);
   return null;
 }
@@ -179,13 +201,17 @@ module.exports = async (req, res) => {
   const maxTokens =
     mode === "extract" ? 700 :
     mode === "outline" ? 1100 :
+    mode === "critique" ? 700 :
     t === "long" ? 4200 :
     t === "medium" ? 2800 : 2200;
   const errors = [];
 
-  let hit = await tryModels(MODELS, system, text, maxTokens, errors);
+  const preferred = (mode === "critique" || mode === "outline")
+    ? [...MODELS].sort((a,b) => cheapScore(a) - cheapScore(b))
+    : MODELS;
+  let hit = await tryModels(preferred, system, text, maxTokens, errors);
   if (!hit) {
-    const extra = (await discover()).filter((m) => !MODELS.includes(m)).slice(0, 8);
+    const extra = (await discover()).filter((m) => !preferred.includes(m)).slice(0, 8);
     if (extra.length) hit = await tryModels(extra, system, text, maxTokens, errors);
   }
   if (hit?.fatal) return res.status(500).json({ error: hit.fatal });
