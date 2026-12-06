@@ -144,9 +144,9 @@ function promptFor(mode, tier, lens) {
   return null;
 }
 
-async function callModel(model, system, text, maxTokens) {
+async function callModel(model, system, text, maxTokens, timeoutMs = 25000) {
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 25000);
+  const timer = setTimeout(() => ctl.abort(), Math.max(1000, timeoutMs));
   try {
     const r = await fetch(URL_, {
       method: "POST",
@@ -172,8 +172,11 @@ async function callModel(model, system, text, maxTokens) {
 }
 
 async function discover() {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 8000);
   try {
     const r = await fetch("https://integrate.api.nvidia.com/v1/models", {
+      signal: ctl.signal,
       headers: { Authorization: `Bearer ${process.env.NVIDIA_API_KEY}` },
     });
     if (!r.ok) return [];
@@ -183,13 +186,18 @@ async function discover() {
     return (d.data || []).map((m) => m.id).filter((id) => good.test(id) && !bad.test(id));
   } catch {
     return [];
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-async function tryModels(list, system, text, maxTokens, errors) {
+async function tryModels(list, system, text, maxTokens, errors, deadline) {
   for (const model of list) {
+    const remaining = deadline - Date.now();
+    if (remaining < 4000) { errors.push("deadline reached"); break; }
+    const perCall = Math.min(remaining - 1500, 45000);
     try {
-      const r = await callModel(model, system, text, maxTokens);
+      const r = await callModel(model, system, text, maxTokens, perCall);
       if (r.ok) {
         const d = await r.json();
         const out = d.choices?.[0]?.message?.content;
@@ -231,14 +239,16 @@ module.exports = async (req, res) => {
     t === "long" ? 4200 :
     t === "medium" ? 2800 : 2200;
   const errors = [];
+  // Hard budget: Vercel kills the function at maxDuration (60s). Finish before that.
+  const deadline = Date.now() + 55000;
 
   const preferred = (mode === "critique" || mode === "outline")
     ? [...MODELS].sort((a,b) => cheapScore(a) - cheapScore(b))
     : MODELS;
-  let hit = await tryModels(preferred, system, text, maxTokens, errors);
-  if (!hit) {
+  let hit = await tryModels(preferred, system, text, maxTokens, errors, deadline);
+  if (!hit && deadline - Date.now() > 12000) {
     const extra = (await discover()).filter((m) => !preferred.includes(m)).slice(0, 8);
-    if (extra.length) hit = await tryModels(extra, system, text, maxTokens, errors);
+    if (extra.length) hit = await tryModels(extra, system, text, maxTokens, errors, deadline);
   }
   if (hit?.fatal) return res.status(500).json({ error: hit.fatal });
   if (hit) return res.status(200).json({ text: hit.out, model: hit.model, tier: t });
