@@ -541,12 +541,12 @@ const prog = {
   }
 };
 
-async function ai(mode, text, tier) {
+async function ai(mode, text, tier, lens) {
   for (let i = 0; i < 4; i++) {
     const r = await fetch("/api/ai", {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-passcode": pass },
-      body: JSON.stringify({ mode, text, tier })
+      body: JSON.stringify({ mode, text, tier, lens })
     });
     if (r.status === 401) {
       pass = prompt("Passcode") || "";
@@ -555,7 +555,15 @@ async function ai(mode, text, tier) {
     }
     if (r.status === 429) {
       const wait = 4000 * (i + 1);
-      $("progModel").textContent = `rate limited â€” retrying in ${Math.round(wait/1000)}s`;
+      $("progModel").textContent = `rate limited — retrying in ${Math.round(wait/1000)}s`;
+      await sleep(wait);
+      continue;
+    }
+    if (r.status === 504) {
+      // 504 Gateway Timeout - Vercel/nvidia didn't respond in time
+      // Wait longer before retrying since it's likely a gateway issue
+      const wait = 10000 * (i + 1); // 10s base, growing
+      $("progModel").textContent = `gateway timeout — retrying in ${Math.round(wait/1000)}s`;
       await sleep(wait);
       continue;
     }
@@ -564,10 +572,8 @@ async function ai(mode, text, tier) {
     if (d.model) prog.model(d.model);
     return d.text;
   }
-  throw new Error("Rate limited or unauthorised. Try again shortly.");
-}
-
-function chunk(t, words = 2200) {
+  throw new Error("Request failed after 4 attempts. The NVIDIA API may be slow or rate-limited. Try again in a minute.");
+}function chunk(t, words = 2200) {
   const w = t.split(/\s+/), out = [];
   for (let i = 0; i < w.length; i += words) out.push(w.slice(i, i + words).join(" "));
   return out;
@@ -1458,6 +1464,7 @@ refreshAuth();
 </script>
 </body>
 </html>
+
 
 
 
