@@ -212,7 +212,7 @@
         <div class="brand-name">distil<span>.</span></div>
       </a>
       <div class="top-actions">
-        <button class="pill" id="brainBtn" type="button">Brain</button>
+        <a class="pill" id="brainBtn" href="brain.html" style="text-decoration:none;">Brain</a>
         <button class="pill" id="accountBtn" type="button">Account</button>
         <button class="pill primary" id="newBtn" type="button">New distil</button>
       </div>
@@ -295,51 +295,6 @@
         <button id="exportLib" type="button" class="btn-ghost">Export backup</button>
         <button id="importLibBtn" type="button" class="btn-ghost">Import backup</button>
         <input id="importLib" type="file" accept=".json,application/json" hidden>
-      </div>
-    </section>
-
-    <section class="card" id="brainCard" hidden>
-      <div class="lib-head">
-        <div>
-          <span class="card-label" style="margin-bottom:6px;">Your brain</span>
-          <p class="panel-title" style="margin:0;">What youâ€™re learning</p>
-        </div>
-        <div style="display:flex;gap:10px;align-items:center;">
-          <button id="brainReset" type="button" class="btn-ghost" style="padding:8px 10px;font-size:12px;">Reset labels</button>
-          <span class="lib-count" id="brainCount"></span>
-        </div>
-      </div>
-      <p class="panel-sub" style="margin:0 0 16px;">A live view of the topics in your saved distils. Private, local-first. Click a topic to rename or hide it.</p>
-      <div class="brain-stats" id="brainStats"></div>
-      <div class="brain-constellation">
-        <div class="brain-block-head" style="margin-bottom:10px;">
-          <h3 style="margin:0;font-size:15px;color:#f0f0f4;">Topic map</h3>
-          <span class="brain-sub">size = attention Â· color = recency</span>
-        </div>
-        <canvas id="brainCanvas" class="brain-canvas" width="1200" height="420" aria-label="Topic map" role="img"></canvas>
-      </div>
-      <div class="brain-grid">
-        <div class="brain-block">
-          <div class="brain-block-head">
-            <h3>Currently learning</h3>
-            <span class="brain-sub">last 30 days</span>
-          </div>
-          <div id="brainNow" class="topic-list"></div>
-        </div>
-        <div class="brain-block">
-          <div class="brain-block-head">
-            <h3>Most explored</h3>
-            <span class="brain-sub">all time</span>
-          </div>
-          <div id="brainTop" class="topic-list"></div>
-        </div>
-        <div class="brain-block">
-          <div class="brain-block-head">
-            <h3>New topics</h3>
-            <span class="brain-sub">first seen recently</span>
-          </div>
-          <div id="brainNew" class="topic-list"></div>
-        </div>
       </div>
     </section>
 
@@ -1415,7 +1370,7 @@ function drawLib() {
       onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setLib(getLib().filter(x => x.id !== s.id)); drawLib(); cloudDelete(s.id); } }
     })
   ])));
-  if ($("brainCard") && !$("brainCard").hidden) renderBrain();
+
 }
 
 function exportLib() {
@@ -1490,11 +1445,8 @@ $("newBtn").onclick = () => { window.scrollTo({top:0, behavior:"smooth"}); $("in
 $("exportLib").onclick = exportLib;
 $("importLibBtn").onclick = () => $("importLib").click();
 $("importLib").onchange = e => { const f = e.target.files[0]; if (f) importLib(f); e.target.value = ""; };
-$("brainBtn").onclick = () => { const c = $("brainCard"); c.hidden = !c.hidden; if (!c.hidden) { renderBrain(); c.scrollIntoView({behavior:"smooth", block:"start"}); } };
-$("brainReset").onclick = () => { localStorage.removeItem("brainPrefs"); renderBrain(); };
-$("practiceGo").onclick = startPractice;
-$("askGo").onclick = askLibrary;
-$("askClear").onclick = () => { $("askIn").value = ""; $("askOut").replaceChildren(); $("askStatus").textContent = ""; };
+// Brain is a separate page now (brain.html)
+
 $("accountBtn").onclick = () => { const c = $("accountCard"); c.hidden = !c.hidden; if (!c.hidden) { updateAccountUI(); c.scrollIntoView({behavior:"smooth", block:"start"}); } };
 $("signUpBtn").onclick = signUp;
 $("signInBtn").onclick = signIn;
