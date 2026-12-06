@@ -246,6 +246,14 @@
         <div class="input-wrap">
           <textarea id="in" placeholder="Paste transcript here..."></textarea>
           <div class="row">
+            <select id="lens" aria-label="Distil lens" style="background:#121216;color:var(--text);border:1px solid #2f2f38;border-radius:10px;padding:12px 12px;font:inherit;font-size:14px;min-width:170px;">
+              <option value="standard">Lens: Standard</option>
+              <option value="actionable">Lens: Actionable</option>
+              <option value="mental_models">Lens: Mental models</option>
+              <option value="contrarian">Lens: Contrarian</option>
+              <option value="quotes">Lens: Quotes</option>
+              <option value="study">Lens: Study</option>
+            </select>
             <button id="go" class="primary" type="button">Distil it</button>
             <button id="file" type="button">Import file</button>
             <input id="fin" type="file" accept=".txt,.srt,.vtt,.md,text/plain" multiple hidden>
@@ -332,6 +340,34 @@
           </div>
           <div id="brainNew" class="topic-list"></div>
         </div>
+      </div>
+
+      <div class="brain-block" style="margin-top:14px;">
+        <div class="brain-block-head">
+          <h3>Practice (spaced repetition)</h3>
+          <span class="brain-sub">SM-2</span>
+        </div>
+        <p class="panel-sub" style="margin:0 0 12px;">Review due flashcards from your saved distils. Rate recall to schedule the next review.</p>
+        <div class="row" style="margin-top:0;">
+          <button id="practiceGo" type="button" class="primary">Start practice</button>
+          <span id="practiceStatus" style="font-size:12px;color:#9a9aa8;"></span>
+        </div>
+        <div id="practiceOut" style="margin-top:14px;"></div>
+      </div>
+
+      <div class="brain-block" style="margin-top:14px;">
+        <div class="brain-block-head">
+          <h3>Ask your library</h3>
+          <span class="brain-sub">grounded answers</span>
+        </div>
+        <p class="panel-sub" style="margin:0 0 12px;">Ask across your saved distils. Distil retrieves relevant sources (local semantic search, keyword fallback) and answers with citations.</p>
+        <textarea id="askIn" placeholder="e.g. What did I learn about habit loops?" style="width:100%;min-height:84px;background:#0d0d10;color:var(--text);border:1px solid #2f2f38;border-radius:12px;padding:12px 14px;font:inherit;resize:vertical;"></textarea>
+        <div class="row" style="margin-top:10px;">
+          <button id="askGo" type="button" class="primary">Ask</button>
+          <button id="askClear" type="button" class="btn-ghost">Clear</button>
+          <span id="askStatus" style="font-size:12px;color:#9a9aa8;"></span>
+        </div>
+        <div id="askOut" class="ask-out"></div>
       </div>
     </section>
 
@@ -578,12 +614,12 @@ const prog = {
   }
 };
 
-async function ai(mode, text, tier) {
+async function ai(mode, text, tier, lens) {
   for (let i = 0; i < 4; i++) {
     const r = await fetch("/api/ai", {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-passcode": pass },
-      body: JSON.stringify({ mode, text, tier })
+      body: JSON.stringify({ mode, text, tier, lens })
     });
     if (r.status === 401) {
       pass = prompt("Passcode") || "";
@@ -676,6 +712,7 @@ async function distil() {
   const tier = tierFor(words);
   const mins = estimateMinutes(words);
   const willChunk = t.length > 14000;
+  const lens = ($("lens") ? $("lens").value : "standard") || "standard";
   try {
     prog.start({ tier, willChunk });
     prog.setStage("parse", "Parse", `Parsing ${words.toLocaleString()} words...`);
@@ -719,7 +756,7 @@ async function distil() {
       const noteText = notes.length > budget ? notes.slice(0, Math.max(0, budget)) : notes;
       finalInput = head + noteText;
     }
-    let j = parseJSON(await ai("final", finalInput, tier));
+    let j = parseJSON(await ai("final", finalInput, tier, lens));
     if (outline && Array.isArray(outline.signalMap) && !Array.isArray(j.signalMap)) j.signalMap = outline.signalMap;
 
     if (tier === "long") {
@@ -731,7 +768,7 @@ async function distil() {
           setStatus("Refining distil...");
           prog.setStage("critique", "Critique", "Refining weak spots...");
           const reviseInput = finalInput + `\n\nEDITOR FEEDBACK (fix these, keep schema identical):\nIssues: ${(critique.issues||[]).join(" | ")}\nFixes: ${(critique.fixes||[]).join(" | ")}\nMissing: ${(critique.missing||[]).join(" | ")}\n\nDRAFT:\n${JSON.stringify(j)}`;
-          const revised = parseJSON(await ai("final", reviseInput.slice(0, 39000), tier));
+          const revised = parseJSON(await ai("final", reviseInput.slice(0, 39000), tier, lens));
           if (revised && revised.title) j = revised;
         }
         prog.doneStage("critique", "Critique");
@@ -744,7 +781,7 @@ async function distil() {
 
     if (outline && Array.isArray(outline.signalMap) && !Array.isArray(j.signalMap)) j.signalMap = outline.signalMap;
     if (j.reasoning) delete j.reasoning;
-    j._meta = { tier, words, minutes: mins };
+    j._meta = { tier, words, minutes: mins, lens };
     current = j;
     prog.setStage("render", "Render", "Rendering...");
     render(j);
@@ -791,6 +828,7 @@ function render(j) {
   if (meta.words) metaLine.append(el("span", { className: "meta-pill", textContent: `${Number(meta.words).toLocaleString()} words` }));
   if (meta.minutes) metaLine.append(el("span", { className: "meta-pill", textContent: fmtDuration(meta.minutes) }));
   if (meta.tier) metaLine.append(el("span", { className: "meta-pill", textContent: tierLabel(meta.tier) }));
+  if (meta.lens && meta.lens !== "standard") metaLine.append(el("span", { className: "meta-pill", textContent: "Lens: " + meta.lens.replace("_"," ") }));
 
   r.append(el("div", { className: "result-header reveal" }, [
     el("h2", { textContent: "Your distil" }),
@@ -859,10 +897,15 @@ function render(j) {
   const saveNote = el("span", { className: "save-note", id: "saveNote" });
   const bar = el("div", { className: "actions-bar" }, [
     el("button", { textContent: "Copy summary", type: "button", onclick: copyIt }),
+    el("button", { textContent: "Export MD", type: "button", onclick: exportMD }),
+    el("button", { textContent: "Export Anki CSV", type: "button", onclick: exportAnki }),
     el("button", { textContent: "Save to library", type: "button", className: "primary", onclick: saveIt }),
     saveNote
   ]);
   r.append(bar);
+  const relatedWrap = el("div", { id: "relatedWrap" });
+  r.append(relatedWrap);
+  renderRelated(j, relatedWrap).catch(()=>{});
 }
 
 function asText(j) {
@@ -883,332 +926,33 @@ function copyIt() {
   if (!current) return;
   navigator.clipboard.writeText(asText(current)).then(() => {
     const n = $("saveNote"); if (n) { n.textContent = "Copied."; setTimeout(() => { if (n.textContent === "Copied.") n.textContent = ""; }, 1800); }
-  }).catch(() => {});
-}
-
-const getLib = () => { try { return JSON.parse(localStorage.getItem("sets") || "[]"); } catch { return []; } };
-const setLib = (l) => localStorage.setItem("sets", JSON.stringify(l));
-
-async function loadSupabase() {
-  if (sb) return sb;
-  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return null;
-  try {
-    const mod = await import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm");
-    sb = mod.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-    return sb;
-  } catch (e) {
-    console.warn("Supabase load failed", e);
-    setErr("Cloud sync unavailable: " + e.message);
-    return null;
-  }
-}
-
-const STOP = new Set("a,about,above,after,again,against,all,am,an,and,any,are,as,at,be,because,been,before,being,below,between,both,but,by,can,did,do,does,doing,down,during,each,few,for,from,further,had,has,have,having,he,her,here,hers,herself,him,himself,his,how,i,if,in,into,is,it,its,itself,just,me,more,most,my,myself,no,nor,not,now,of,off,on,once,only,or,other,our,ours,ourselves,out,over,own,s,same,she,should,so,some,such,t,than,that,the,their,theirs,them,themselves,then,there,these,they,this,those,through,to,too,under,until,up,very,was,we,were,what,when,where,which,while,who,whom,why,will,with,you,your,yours,yourself,yourselves,video,transcript,part,parts,thing,things,way,ways,lot,lots,bit,stuff,really,just,like,make,makes,using,use,used,into,also,one,two,three,four,five,gets,get,going,go".split(","));
-
-function normTopic(s) {
-  return String(s || "").toLowerCase().replace(/[^a-z0-9\s\-]/g, " ").replace(/\s+/g, " ").trim();
-}
-function titleCase(s) {
-  return s.split(" ").filter(Boolean).map(w => w.length <= 3 && w !== w.toLowerCase() ? w : (w[0].toUpperCase() + w.slice(1))).join(" ");
-}
-function extractTopicsFromDistil(d) {
-  const parts = [];
-  if (d.title) parts.push(d.title);
-  if (d.thesis) parts.push(d.thesis);
-  (d.keyFactors || []).slice(0, 6).forEach(x => parts.push(toText(x)));
-  (d.takeaways || []).slice(0, 4).forEach(x => parts.push(toText(x)));
-  const text = normTopic(parts.join(" "));
-  const words = text.split(" ").filter(w => w.length > 2 && !STOP.has(w) && !/^\d+$/.test(w));
-  const counts = new Map();
-  for (let i = 0; i < words.length; i++) {
-    const w = words[i];
-    counts.set(w, (counts.get(w) || 0) + 1);
-    if (i < words.length - 1) {
-      const w2 = words[i+1];
-      if (!STOP.has(w2)) {
-        const bg = w + " " + w2;
-        counts.set(bg, (counts.get(bg) || 0) + 1.6);
-      }
-    }
-  }
-  // prefer bigrams / meaningful terms, pick top distinct
-  const sorted = [...counts.entries()].sort((a,b) => b[1]-a[1]);
-  const out = [];
-  const seen = new Set();
-  for (const [term, score] of sorted) {
-    const key = term.split(" ").every(t => seen.has(t)) ? null : term;
-    if (!key) continue;
-    // skip if a longer selected term already contains this unigram
-    if (term.split(" ").length === 1 && [...seen].some(s => s.includes(term))) continue;
-    out.push({ topic: titleCase(term), key: term, score });
-    term.split(" ").forEach(t => seen.add(t));
-    if (out.length >= 6) break;
-  }
-  // fallback to title words
-  if (!out.length && d.title) out.push({ topic: d.title.slice(0, 40), key: normTopic(d.title), score: 1 });
-  return out;
-}
-
-function getBrainPrefs() { try { return JSON.parse(localStorage.getItem("brainPrefs") || "{}"); } catch { return {}; } }
-function setBrainPrefs(p) { localStorage.setItem("brainPrefs", JSON.stringify(p)); }
-
-function computeBrain(lib) {
-  const now = Date.now();
-  const day = 86400000;
-  const prefs = getBrainPrefs();
-  const hidden = new Set((prefs.hidden || []).map(normTopic));
-  const renames = prefs.renames || {};
-  const topicMap = new Map(); // key -> aggregate
-  const co = new Map(); // "a|b" -> weight
-  let totalWords = 0;
-  for (const item of lib) {
-    const d = item.data || {};
-    const ts = Number(item.id) || now;
-    const ageDays = Math.max(0, (now - ts) / day);
-    const recency = Math.pow(0.5, ageDays / 30);
-    const words = (d._meta && d._meta.words) ? d._meta.words : countWords([d.title,d.thesis,...(d.keyFactors||[]),...(d.takeaways||[])].map(toText).join(" "));
-    totalWords += words;
-    const topics = extractTopicsFromDistil(d).filter(t => !hidden.has(t.key));
-    const keys = [];
-    topics.forEach((t, idx) => {
-      const k = t.key;
-      keys.push(k);
-      const cur = topicMap.get(k) || { key:k, label:renames[k] || t.topic, count:0, score:0, recentScore:0, firstSeen:ts, lastSeen:ts };
-      cur.count += 1;
-      cur.score += 1 + recency + Math.max(0, 0.3 - idx*0.03);
-      cur.recentScore += recency * (1 + Math.max(0, 0.3 - idx*0.03));
-      if (ts < cur.firstSeen) cur.firstSeen = ts;
-      if (ts > cur.lastSeen) { cur.lastSeen = ts; }
-      if (!renames[k] && t.topic.length > cur.label.length) cur.label = t.topic;
-      if (renames[k]) cur.label = renames[k];
-      topicMap.set(k, cur);
-    });
-    for (let i=0;i<keys.length;i++) for (let j=i+1;j<keys.length;j++) {
-      const a = keys[i], b = keys[j];
-      const id = a < b ? a+"|"+b : b+"|"+a;
-      co.set(id, (co.get(id) || 0) + 1);
-    }
-  }
-  const topics = [...topicMap.values()];
-  const mostExplored = [...topics].sort((a,b) => b.score - a.score || b.count - a.count).slice(0, 8);
-  const currentlyLearning = [...topics].filter(t => (now - t.lastSeen) <= 30*day).sort((a,b) => b.recentScore - a.recentScore || b.lastSeen - a.lastSeen).slice(0, 8);
-  const newTopics = [...topics].filter(t => (now - t.firstSeen) <= 14*day).sort((a,b) => b.firstSeen - a.firstSeen || b.score - a.score).slice(0, 8);
-  const maxScore = Math.max(1, ...mostExplored.map(t => t.score));
-  const maxRecent = Math.max(1, ...currentlyLearning.map(t => t.recentScore));
-  const nodes = [...topics].sort((a,b)=>b.score-a.score).slice(0, 18).map(t => ({
-    ...t,
-    radius: 10 + Math.min(18, (t.score / Math.max(1, topics[0]?.score || 1)) * 18),
-    recent: (now - t.lastSeen) <= 30*day
-  }));
-  const nodeKeys = new Set(nodes.map(n=>n.key));
-  const edges = [...co.entries()].map(([id,w]) => { const [a,b]=id.split("|"); return {a,b,w}; })
-    .filter(e => nodeKeys.has(e.a) && nodeKeys.has(e.b) && e.w > 0)
-    .sort((a,b)=>b.w-a.w).slice(0, 28);
-  return { topicsCount: topics.length, distils: lib.length, totalWords, mostExplored, currentlyLearning, newTopics, maxScore, maxRecent, now, nodes, edges };
-}
-function renderBrain() {
-  const lib = getLib();
-  const b = computeBrain(lib);
-  $("brainCount").textContent = b.distils ? (b.distils + (b.distils === 1 ? " distil" : " distils")) : "";
-  const stats = $("brainStats");
-  stats.replaceChildren(
-    statCard(String(b.topicsCount), "Topics found"),
-    statCard(String(b.distils), "Distils"),
-    statCard(fmtDuration(estimateMinutes(b.totalWords)), "Content distilled"),
-    statCard(String(b.newTopics.length), "New topics")
-  );
-  drawBrainMap(b);
-  renderTopicList($("brainNow"), b.currentlyLearning, b.maxRecent, (t) => `${t.count}×`);
-  renderTopicList($("brainTop"), b.mostExplored, b.maxScore, (t) => `${t.count} distil${t.count===1?"":"s"}`);
-  renderTopicList($("brainNew"), b.newTopics, Math.max(1,...b.newTopics.map(x=>x.score)), (t) => "NEW", true);
-}
-
-function drawBrainMap(b) {
-  const c = $("brainCanvas"); if (!c) return;
-  const ctx = c.getContext("2d");
-  const dpr = window.devicePixelRatio || 1;
-  const w = c.clientWidth || 900, h = c.clientHeight || 220;
-  if (c.width !== Math.floor(w*dpr)) { c.width = Math.floor(w*dpr); c.height = Math.floor(h*dpr); }
-  ctx.setTransform(dpr,0,0,dpr,0,0);
-  ctx.clearRect(0,0,w,h);
-  ctx.fillStyle = "rgba(10,10,14,0.2)"; ctx.fillRect(0,0,w,h);
-
-  const nodes = (b.nodes || []).map((n, i) => ({...n}));
-  if (!nodes.length) {
-    ctx.fillStyle = "#8f90a3"; ctx.font = "13px 'DM Sans', sans-serif";
-    ctx.fillText("Save distils to grow your brain map.", 18, 32);
-    return;
-  }
-  // deterministic layout on a loose circle/spiral
-  const cx = w/2, cy = h/2;
-  const R = Math.min(w, h) * 0.34;
-  nodes.forEach((n,i) => {
-    const a = (i / nodes.length) * Math.PI * 2 - Math.PI/2;
-    const jitter = ((i*29)%7 - 3) * 6;
-    n.x = cx + Math.cos(a) * (R + jitter) * (0.75 + (i%3)*0.12);
-    n.y = cy + Math.sin(a) * (R*0.72 + jitter) * (0.75 + ((i+1)%3)*0.1);
-    n.x = Math.max(40, Math.min(w-40, n.x));
-    n.y = Math.max(28, Math.min(h-28, n.y));
-  });
-  const byKey = new Map(nodes.map(n=>[n.key,n]));
-  // edges
-  (b.edges || []).forEach(e => {
-    const a = byKey.get(e.a), z = byKey.get(e.b);
-    if (!a || !z) return;
-    ctx.strokeStyle = "rgba(109,92,255,0.22)";
-    ctx.lineWidth = Math.min(2.5, 0.6 + e.w * 0.6);
-    ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(z.x,z.y); ctx.stroke();
-  });
-  // nodes
-  const now = Date.now(); const day = 86400000;
-  nodes.forEach(n => {
-    const age = (now - (n.lastSeen||now))/day;
-    const fresh = age <= 30;
-    const alpha = fresh ? 0.95 : 0.55;
-    const fill = fresh ? "rgba(109,92,255,"+alpha+")" : "rgba(130,110,210,"+alpha+")";
-    const glow = fresh ? "rgba(53,198,214,0.18)" : "rgba(109,92,255,0.10)";
-    ctx.beginPath(); ctx.fillStyle = glow; ctx.arc(n.x, n.y, n.radius+6, 0, Math.PI*2); ctx.fill();
-    ctx.beginPath(); ctx.fillStyle = fill; ctx.arc(n.x, n.y, n.radius, 0, Math.PI*2); ctx.fill();
-    ctx.strokeStyle = fresh ? "rgba(53,198,214,0.55)" : "rgba(120,120,150,0.35)";
-    ctx.lineWidth = 1; ctx.stroke();
-    ctx.fillStyle = "#ececf2";
-    ctx.font = "600 11px 'DM Sans', sans-serif";
-    ctx.textAlign = "center"; ctx.textBaseline = "middle";
-    const label = n.label.length > 16 ? n.label.slice(0,15) + "…" : n.label;
-    ctx.fillText(label, n.x, n.y + n.radius + 12);
   });
 }
-function statCard(num, label) {
-  return el("div", { className: "stat" }, [el("div", { className: "stat-num", textContent: num }), el("div", { className: "stat-label", textContent: label })]);
+function downloadBlob(name, text, type) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], {type}));
+  a.download = name; a.click(); URL.revokeObjectURL(a.href);
 }
-function renderTopicList(wrap, items, max, rightText, showNew) {
-  wrap.replaceChildren();
-  if (!items.length) {
-    wrap.append(el("p", { className: "brain-empty", textContent: "No topics yet. Save some distils to grow your brain." }));
-    return;
-  }
-  items.forEach(t => {
-    const bar = el("div", { className: "topic-bar" }, [el("span", { style: `width:${Math.max(8, Math.round((t.score / max) * 100))}%` })]);
-    const name = el("button", { className: "topic-name topic-name-btn", textContent: t.label, title: t.label + " (click to rename/hide)", type: "button" });
-    name.onclick = () => {
-      const action = prompt(`Topic: "${t.label}"\nType a new name to rename, or type "hide" to hide this topic. Leave blank to cancel.`, t.label);
-      if (action === null) return;
-      const v = action.trim();
-      if (!v) return;
-      const prefs = getBrainPrefs();
-      prefs.renames = prefs.renames || {};
-      prefs.hidden = prefs.hidden || [];
-      if (v.toLowerCase() === "hide") {
-        if (!prefs.hidden.includes(t.key)) prefs.hidden.push(t.key);
-      } else {
-        prefs.renames[t.key] = v;
-      }
-      setBrainPrefs(prefs);
-      renderBrain();
-    };
-    const row = el("div", { className: "topic-row" }, [
-      name,
-      bar,
-      showNew ? el("span", { className: "topic-new", textContent: "NEW" }) : el("span", { className: "topic-count", textContent: rightText(t) })
-    ]);
-    wrap.append(row);
-  });
+function slug(s){ return String(s||"distil").toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"").slice(0,50) || "distil"; }
+function exportMD() {
+  if (!current) return;
+  const j = current;
+  let md = `# ${j.title || "Untitled"}` + "\n\n";
+  if (j.thesis) md += `> ${j.thesis}` + "\n\n";
+  if (j._meta) md += `*${(j._meta.words||0).toLocaleString()} words · ${fmtDuration(j._meta.minutes||0)} · ${tierLabel(j._meta.tier||"short")}${j._meta.lens && j._meta.lens!=="standard" ? " · lens: "+j._meta.lens : ""}*` + "\n\n";
+  if (j.keyFactors?.length) { md += "## Key factors\n\n"; j.keyFactors.forEach((x,i)=> md += `${i+1}. ${toText(x)}\n`); md += "\n"; }
+  if (j.takeaways?.length) { md += "## Takeaways\n\n"; j.takeaways.forEach(x=> md += `- ${toText(x)}\n`); md += "\n"; }
+  if (j.signalMap?.length) { md += "## Signal map\n\n"; j.signalMap.forEach(s=> md += `- **${String(s.value||"").toUpperCase()}** — ${s.part||""}: ${s.why||""}\n`); md += "\n"; }
+  if (j.parts?.length) { md += "## Part-by-part breakdown\n\n"; j.parts.forEach((p,i)=> { md += `### ${p.title || "Part "+(i+1)}${p.range?` (${p.range})`:""}` + "\n\n"; if (p.summary) md += `${p.summary}\n\n`; (p.keyPoints||[]).forEach(k=> md += `- ${toText(k)}\n`); md += "\n"; }); }
+  if (j.flashcards?.length) { md += "## Flashcards\n\n"; j.flashcards.forEach(c=> md += `- **Q:** ${c.q}\n  - **A:** ${c.a}\n`); }
+  downloadBlob(slug(j.title)+".md", md, "text/markdown;charset=utf-8");
 }
-function updateAccountUI() {
-  const configured = !!(SUPABASE_URL && SUPABASE_ANON_KEY);
-  $("authState").textContent = !configured ? "Not configured" : (sbUser ? (sbUser.email || "Signed in") : "Not signed in");
-  $("accountMsg").textContent = !configured
-    ? "Add your SUPABASE_URL and SUPABASE_ANON_KEY in index.html to enable cross-device sync."
-    : (sbUser ? "Signed in. Your distils sync to this account." : "Sign in to save your distils to Supabase and access them on any device.");
-  $("authForms").hidden = !configured || !!sbUser;
-  $("authSignedIn").hidden = !configured || !sbUser;
-  $("accountHint").textContent = configured
-    ? (sbUser ? "Cloud sync is on. Local backup still works." : "Free tier sync powered by Supabase.")
-    : "Free tier sync powered by Supabase. Configure SUPABASE_URL and SUPABASE_ANON_KEY in index.html.";
+function csvCell(s){ return '"' + String(s??"").replace(/"/g,'""') + '"'; }
+function exportAnki() {
+  if (!current || !Array.isArray(current.flashcards) || !current.flashcards.length) return;
+  const rows = current.flashcards.map(c => [csvCell(c.q), csvCell(c.a), csvCell(current.title||"Distil")].join(","));
+  downloadBlob(slug(current.title)+"-anki.csv", rows.join("\n"), "text/csv;charset=utf-8");
 }
-
-async function refreshAuth() {
-  const client = await loadSupabase();
-  if (!client) { updateAccountUI(); return; }
-  const { data } = await client.auth.getSession();
-  sbUser = data.session?.user || null;
-  updateAccountUI();
-  if (sbUser) await pullCloud();
-}
-
-async function signUp() {
-  const client = await loadSupabase(); if (!client) return setErr("Supabase is not configured.");
-  const email = $("authEmail").value.trim(), password = $("authPass").value;
-  if (!email || !password) return setErr("Enter email and password.");
-  setErr(""); setStatus("Creating account...");
-  const { data, error } = await client.auth.signUp({ email, password });
-  if (error) { setStatus(""); return setErr(error.message); }
-  sbUser = data.user || data.session?.user || null;
-  setStatus(sbUser ? "Account created." : "Check your email to confirm your account, then sign in.");
-  updateAccountUI();
-  if (sbUser) await pullCloud();
-}
-
-async function signIn() {
-  const client = await loadSupabase(); if (!client) return setErr("Supabase is not configured.");
-  const email = $("authEmail").value.trim(), password = $("authPass").value;
-  if (!email || !password) return setErr("Enter email and password.");
-  setErr(""); setStatus("Signing in...");
-  const { data, error } = await client.auth.signInWithPassword({ email, password });
-  if (error) { setStatus(""); return setErr(error.message); }
-  sbUser = data.user || null;
-  setStatus("Signed in.");
-  updateAccountUI();
-  await pullCloud();
-}
-
-async function signOut() {
-  const client = await loadSupabase(); if (!client) return;
-  await client.auth.signOut();
-  sbUser = null;
-  setStatus("Signed out.");
-  updateAccountUI();
-}
-
-async function pullCloud() {
-  const client = await loadSupabase();
-  if (!client || !sbUser) return;
-  setStatus("Syncing...");
-  const { data, error } = await client.from("distils").select("id,title,data,created_at").order("created_at", { ascending: false });
-  if (error) { setStatus(""); return setErr("Sync failed: " + error.message); }
-  const local = getLib();
-  const seen = new Set(local.map(s => String(s.id)));
-  const merged = [...local];
-  for (const row of (data || [])) {
-    const id = Number(row.id);
-    if (!seen.has(String(id)) && row.data) { merged.push({ id, data: row.data }); seen.add(String(id)); }
-  }
-  // keep newest first by id desc
-  merged.sort((a,b) => (b.id||0) - (a.id||0));
-  setLib(merged);
-  // push local-only items up
-  const cloudIds = new Set((data || []).map(r => String(r.id)));
-  const toPush = merged.filter(s => !cloudIds.has(String(s.id)));
-  for (const s of toPush) {
-    await client.from("distils").upsert({ id: s.id, user_id: sbUser.id, title: s.data?.title || "Untitled", data: s.data });
-  }
-  drawLib();
-  setStatus("Synced.");
-}
-
-async function cloudSave(item) {
-  const client = await loadSupabase();
-  if (!client || !sbUser) return;
-  const { error } = await client.from("distils").upsert({ id: item.id, user_id: sbUser.id, title: item.data?.title || "Untitled", data: item.data });
-  if (error) setErr("Cloud save failed: " + error.message);
-}
-async function cloudDelete(id) {
-  const client = await loadSupabase();
-  if (!client || !sbUser) return;
-  const { error } = await client.from("distils").delete().eq("id", id);
-  if (error) setErr("Cloud delete failed: " + error.message);
-}
-
 function saveIt() {
   if (!current) return;
   const l = getLib();
@@ -1307,6 +1051,9 @@ $("importLibBtn").onclick = () => $("importLib").click();
 $("importLib").onchange = e => { const f = e.target.files[0]; if (f) importLib(f); e.target.value = ""; };
 $("brainBtn").onclick = () => { const c = $("brainCard"); c.hidden = !c.hidden; if (!c.hidden) { renderBrain(); c.scrollIntoView({behavior:"smooth", block:"start"}); } };
 $("brainReset").onclick = () => { localStorage.removeItem("brainPrefs"); renderBrain(); };
+$("practiceGo").onclick = startPractice;
+$("askGo").onclick = askLibrary;
+$("askClear").onclick = () => { $("askIn").value = ""; $("askOut").replaceChildren(); $("askStatus").textContent = ""; };
 $("accountBtn").onclick = () => { const c = $("accountCard"); c.hidden = !c.hidden; if (!c.hidden) { updateAccountUI(); c.scrollIntoView({behavior:"smooth", block:"start"}); } };
 $("signUpBtn").onclick = signUp;
 $("signInBtn").onclick = signIn;
@@ -1318,6 +1065,11 @@ refreshAuth();
 </script>
 </body>
 </html>
+
+
+
+
+
 
 
 

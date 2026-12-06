@@ -65,10 +65,33 @@ Return ONLY valid JSON, no markdown:
  "missing": string[] (max 6 important missing specifics)} 
 Be harsh but fair. If it's already strong and grounded, return verdict "pass".`;
 
-function finalPrompt(tier) {
+const ASK_PROMPT = `You answer questions using ONLY the user's saved distil sources provided.
+Rules:
+- Ground every answer in the sources. Cite source titles in brackets like [Source: ...].
+- If sources don't contain enough info, say so clearly.
+- Be direct, specific, and useful. Prefer concrete facts/names/numbers from sources.
+- If sources conflict, point out the conflict.
+- Do not invent facts.
+Return plain text (not JSON).`;
+
+function lensInstruction(lens) {
+  const m = {
+    standard: "",
+    actionable: "LENS: Actionable only. Prioritize steps, decisions, rules, checklists, and what to do next. Minimize theory.",
+    mental_models: "LENS: Mental models. Prioritize frameworks, heuristics, causal models, and how to think. Name the models clearly.",
+    contrarian: "LENS: Contrarian/novel. Prioritize surprising, counterintuitive, or non-obvious claims. Drop generic advice.",
+    quotes: "LENS: Quotable. Prioritize the most memorable lines, claims, and phrasing worth citing. Keep quotes faithful to the source.",
+    study: "LENS: Study/exam. Prioritize definitions, distinctions, mechanisms, and testable facts. Flashcards should be precise."
+  };
+  return m[lens] || "";
+}
+
+function finalPrompt(tier, lens) {
+  const lensLine = lensInstruction(lens);
   const base = `You distil a transcript for a learner using the 80/20 rule: return only the ~20% that delivers ~80% of the value.
 ${RUBRIC}
 ${ANTIPATTERNS}
+${lensLine}
 The input may be a raw transcript, extracted notes, or notes plus an outline.
 Think briefly in "reasoning" (not shown to user) before answering, then return ONLY valid JSON, no markdown.`;
 
@@ -112,11 +135,12 @@ Return exactly this shape:
  "flashcards": [{"q": string, "a": string}] (up to 10)}`;
 }
 
-function promptFor(mode, tier) {
+function promptFor(mode, tier, lens) {
   if (mode === "extract") return EXTRACT_PROMPT;
   if (mode === "outline") return OUTLINE_PROMPT;
   if (mode === "critique") return CRITIQUE_PROMPT;
-  if (mode === "final") return finalPrompt(tier);
+  if (mode === "ask") return ASK_PROMPT;
+  if (mode === "final") return finalPrompt(tier, lens);
   return null;
 }
 
@@ -191,9 +215,10 @@ module.exports = async (req, res) => {
   if (pass && req.headers["x-passcode"] !== pass)
     return res.status(401).json({ error: "Wrong passcode" });
 
-  const { mode, text, tier } = req.body || {};
+  const { mode, text, tier, lens } = req.body || {};
   const t = ["short", "medium", "long"].includes(tier) ? tier : "short";
-  const system = promptFor(mode, t);
+  const l = ["standard","actionable","mental_models","contrarian","quotes","study"].includes(lens) ? lens : "standard";
+  const system = promptFor(mode, t, l);
   if (!system || typeof text !== "string" || !text.trim())
     return res.status(400).json({ error: "Bad request" });
   if (text.length > 40000) return res.status(413).json({ error: "Input too long" });
@@ -202,6 +227,7 @@ module.exports = async (req, res) => {
     mode === "extract" ? 700 :
     mode === "outline" ? 1100 :
     mode === "critique" ? 700 :
+    mode === "ask" ? 900 :
     t === "long" ? 4200 :
     t === "medium" ? 2800 : 2200;
   const errors = [];
