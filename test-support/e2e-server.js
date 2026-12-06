@@ -139,7 +139,7 @@ global.fetch = async (url, opts = {}) => {
   const mode = modeOf(body.messages);
   if (mode === "map" && failPart === "map") return new Response("boom", { status: 502 });
   if (mode === "cards" && failPart === "cards") return new Response("boom", { status: 502 });
-  calls.push(mode);
+  calls.push({ mode, chars: (body.messages.find((m) => m.role === "user")?.content || "").length });
   return sseResponse(replyFor(mode), opts.signal);
 };
 
@@ -156,6 +156,17 @@ const server = http.createServer((req, res) => {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ failPart }));
     });
+    return;
+  }
+  if (url.pathname === "/__transcript") {
+    const p = process.env.E2E_TRANSCRIPT;
+    if (!p) {
+      res.writeHead(404);
+      res.end("no transcript");
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+    fs.createReadStream(p).pipe(res);
     return;
   }
   if (url.pathname === "/__state") {
