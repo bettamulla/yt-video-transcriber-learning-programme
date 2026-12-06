@@ -9,7 +9,9 @@ const ENV_MODELS = (process.env.NVIDIA_MODELS || "")
   .split(",")
   .map((s) => s.trim())
   .filter(Boolean);
-// Last-resort fallbacks only when discovery is unavailable.
+// Known-good models, always tried before discovered extras. A retired ID is
+// cheap to skip (404/410), so keeping the list costs little and guarantees the
+// models that worked before discovery existed still get a turn.
 const MODELS = [
   "meta/llama-3.3-70b-instruct",
   "openai/gpt-oss-120b",
@@ -156,6 +158,11 @@ function promptFor(mode, tier, lens, part) {
 // waiting 25 real seconds. Production always uses the defaults.
 const TTFT_MS = Number(process.env.AI_TTFT_MS) || 25000;
 const IDLE_MS = Number(process.env.AI_IDLE_MS) || 15000;
+// Total request budget, kept under Vercel's maxDuration. Injectable for tests.
+const BUDGET_MS = Number(process.env.AI_DEADLINE_MS) || 55000;
+// Never spend so long on one model that the remaining models get no shot: a
+// stalled model is capped so at least this much budget survives for a fallback.
+const FALLBACK_RESERVE_MS = 4000;
 
 // Streams the completion and aborts on inactivity, not total time: a slow but
 // working model keeps going until the global deadline, while a hung one is
@@ -164,7 +171,7 @@ const IDLE_MS = Number(process.env.AI_IDLE_MS) || 15000;
 // must arrive within IDLE_MS. Re-arming with the idle window before the first
 // read would silently shrink the first-token window, so keep the two phases
 // distinct.
-async function callModel(model, system, text, maxTokens, deadline) {
+async function callModel(model, system, text, maxTokens, deadline, ttftMs = TTFT_MS) {
   const ctl = new AbortController();
   let timer = null;
   const startedAt = Date.now();
@@ -172,7 +179,7 @@ async function callModel(model, system, text, maxTokens, deadline) {
   let pieces = 0;
   const arm = (ms) => { if (timer) clearTimeout(timer); timer = setTimeout(() => ctl.abort(), Math.max(0, ms)); };
   try {
-    arm(Math.min(deadline - Date.now() - 1000, TTFT_MS));
+    arm(Math.min(deadline - Date.now() - 1000, ttftMs));
     const r = await fetch(URL_, {
       method: "POST",
       signal: ctl.signal,
@@ -207,9 +214,9 @@ async function callModel(model, system, text, maxTokens, deadline) {
             : `timeout after ${secs}s (before first token)`,
         };
       }
-      // First token: the whole TTFT window, counted from the request start.
-      // Afterwards: the idle window, re-armed per chunk.
-      arm(Math.min(remaining, pieces === 0 ? startedAt + TTFT_MS - Date.now() : IDLE_MS));
+      // First token: this attempt's TTFT window, counted from the request
+      // start. Afterwards: the idle window, re-armed per chunk.
+      arm(Math.min(remaining, pieces === 0 ? startedAt + ttftMs - Date.now() : IDLE_MS));
       const { done, value } = await reader.read();
       if (done) break;
       lastAt = Date.now();
@@ -251,7 +258,9 @@ let discCache = { at: 0, list: [] };
 async function discover() {
   if (discCache.list.length && Date.now() - discCache.at < 10 * 60 * 1000) return discCache.list;
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 4000);
+  // Short cap: discovery is an optimisation, and on Vercel every cold invoke
+  // pays it again (the in-memory cache does not survive between functions).
+  const timer = setTimeout(() => ctl.abort(), 2000);
   try {
     const r = await fetch("https://integrate.api.nvidia.com/v1/models", {
       signal: ctl.signal,
@@ -275,7 +284,11 @@ async function tryModels(list, system, text, maxTokens, errors, deadline) {
   for (const model of list) {
     const remaining = deadline - Date.now();
     if (remaining < 4000) { errors.push("deadline reached"); break; }
-    const res = await callModel(model, system, text, maxTokens, deadline);
+    // Share the budget instead of giving every model the full first-token
+    // window: two stalled models must not consume the whole request and leave
+    // the rest at zero seconds. With plenty of budget this is just TTFT_MS.
+    const ttft = Math.min(TTFT_MS, Math.max(1000, remaining - FALLBACK_RESERVE_MS));
+    const res = await callModel(model, system, text, maxTokens, deadline, ttft);
     if (res.ok) {
       if (res.out && res.out.trim()) return { out: res.out, model };
       errors.push(`${model}: empty`);
@@ -328,22 +341,21 @@ module.exports = async (req, res) => {
     t === "medium" ? 2800 : 2200;
   const errors = [];
   // Hard budget: Vercel kills the function at maxDuration (60s). Finish before that.
-  const deadline = Date.now() + 55000;
+  const deadline = Date.now() + BUDGET_MS;
 
-  // Auto-discover the live catalog first (hard-capped at 8s). Pinned env models
-  // lead, then discovered models ordered fastest-first so slow ones can't starve
-  // the budget. Fall back to the static list only if discovery is unavailable.
+  // Pinned env models lead, then the known-good static list, then anything new
+  // from the live catalog. Discovery only adds options; it never removes the
+  // models that already worked. Extras are ordered fastest-first.
   const live = await discover();
-  const pool = live.length ? [...new Set([...ENV_MODELS, ...live])] : [...new Set([...ENV_MODELS, ...MODELS])];
-  const ordered = [
-    ...ENV_MODELS,
-    ...pool.filter((m) => !ENV_MODELS.includes(m)).sort((a, b) => cheapScore(a) - cheapScore(b)),
-  ];
+  const known = [...new Set([...ENV_MODELS, ...MODELS])];
+  const extras = live.filter((m) => !known.includes(m)).sort((a, b) => cheapScore(a) - cheapScore(b));
+  const ordered = [...known, ...extras];
   let hit = await tryModels(ordered, system, text, maxTokens, errors, deadline);
   if (hit?.fatal) return res.status(500).json({ error: hit.fatal });
   if (hit) return res.status(200).json({ text: hit.out, model: hit.model, tier: t });
 
   const joined = errors.join(" | ");
   const code = /: 429/.test(joined) ? 429 : 502;
-  return res.status(code).json({ error: "All models failed -> " + joined });
+  const label = mode + (part ? `/${part}` : "");
+  return res.status(code).json({ error: `All models failed (${label}) -> ` + joined });
 };
