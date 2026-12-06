@@ -35,6 +35,8 @@
   <textarea id="in" placeholder="Paste transcript here..."></textarea>
   <div class="row">
     <button id="go" class="primary">Distil</button>
+    <button id="file">Import file</button>
+    <input id="fin" type="file" accept=".txt,.srt,.vtt,.md,text/plain" multiple hidden>
     <button id="clear">Clear</button>
     <span id="status"></span>
   </div>
@@ -174,6 +176,30 @@ function drawLib() {
       localStorage.setItem("sets", JSON.stringify(getLib().filter(x => x.id !== s.id))); drawLib(); } })
   ])));
 }
+
+function clean(t) {
+  const out = [];
+  for (let l of t.replace(/\r/g, "").split("\n")) {
+    l = l.trim();
+    if (!l || /^WEBVTT/.test(l) || /^(NOTE|Kind:|Language:)/.test(l) || /^\d+$/.test(l) || /-->/.test(l)) continue;
+    l = l.replace(/<[^>]+>/g, "").trim();
+    if (l && l !== out[out.length - 1]) out.push(l);
+  }
+  return out.join(" ");
+}
+async function load(files) {
+  const all = [];
+  for (const f of files) {
+    const t = await f.text();
+    all.push(/\.(srt|vtt)$/i.test(f.name) ? clean(t) : t.trim());
+  }
+  $("in").value = all.join("\n\n");
+  setStatus("Loaded " + files.length + " file" + (files.length > 1 ? "s" : ""));
+}
+$("file").onclick = () => $("fin").click();
+$("fin").onchange = e => { load([...e.target.files]); e.target.value = ""; };
+$("in").ondragover = e => e.preventDefault();
+$("in").ondrop = e => { e.preventDefault(); load([...e.dataTransfer.files]); };
 
 $("go").onclick = distil;
 $("clear").onclick = () => { $("in").value = ""; $("result").replaceChildren(); setErr(""); setStatus(""); };
