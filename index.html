@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Distil</title>
+<style>
+  :root{--bg:#0e0e10;--panel:#17171a;--line:#2a2a30;--text:#ececf0;--mute:#9a9aa5;--acc:#8ab4ff}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:16px/1.6 system-ui,sans-serif}
+  main{max-width:820px;margin:0 auto;padding:32px 20px 80px}
+  h1{margin:0 0 4px;font-size:24px} .sub{color:var(--mute);margin:0 0 20px}
+  textarea{width:100%;min-height:200px;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:14px;font:inherit;resize:vertical}
+  button{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px 16px;cursor:pointer;font:inherit}
+  button.primary{background:var(--acc);color:#0b1020;border-color:var(--acc);font-weight:600}
+  button:disabled{opacity:.5;cursor:wait}
+  .row{display:flex;gap:8px;align-items:center;margin:12px 0;flex-wrap:wrap}
+  #status{color:var(--mute)} #err{color:#ff8a8a}
+  section.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin:16px 0}
+  h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--acc);margin:0 0 10px}
+  ol,ul{margin:0;padding-left:22px} li{margin:6px 0}
+  .thesis{font-size:18px}
+  .fc{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px}
+  .flash{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:14px;min-height:96px;cursor:pointer;display:flex;align-items:center}
+  .flash .a{color:var(--acc)} .hint{color:var(--mute);font-size:13px}
+  .lib li{display:flex;justify-content:space-between;gap:10px}
+  .lib a{color:var(--text);cursor:pointer;text-decoration:underline}
+  .lib .x{color:var(--mute);cursor:pointer}
+</style>
+</head>
+<body>
+<main>
+  <h1>Distil</h1>
+  <p class="sub">Paste a transcript. Get the 20% that matters.</p>
+  <textarea id="in" placeholder="Paste transcript here..."></textarea>
+  <div class="row">
+    <button id="go" class="primary">Distil</button>
+    <button id="clear">Clear</button>
+    <span id="status"></span>
+  </div>
+  <div id="err"></div>
+  <div id="result"></div>
+  <section class="card lib" id="libcard" hidden><h2>Saved</h2><ul id="lib"></ul></section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let pass = localStorage.getItem("pass") || "";
+let current = null;
+
+const setStatus = t => $("status").textContent = t;
+const setErr = t => $("err").textContent = t || "";
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function ai(mode, text) {
+  for (let i = 0; i < 4; i++) {
+    const r = await fetch("/api/ai", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-passcode": pass },
+      body: JSON.stringify({ mode, text })
+    });
+    if (r.status === 401) {
+      pass = prompt("Passcode") || "";
+      localStorage.setItem("pass", pass);
+      continue;
+    }
+    if (r.status === 429) { await sleep(4000 * (i + 1)); continue; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || "HTTP " + r.status);
+    return d.text;
+  }
+  throw new Error("Rate limited or unauthorised. Try again shortly.");
+}
+
+function chunk(t, words = 2200) {
+  const w = t.split(/\s+/), out = [];
+  for (let i = 0; i < w.length; i += words) out.push(w.slice(i, i + words).join(" "));
+  return out;
+}
+
+async function compress(text) {
+  const parts = chunk(text), out = new Array(parts.length);
+  let next = 0, done = 0;
+  async function worker() {
+    while (next < parts.length) {
+      const i = next++;
+      out[i] = await ai("extract", parts[i]);
+      setStatus(`Reading part ${++done} of ${parts.length}...`);
+    }
+  }
+  await Promise.all([worker(), worker(), worker()]);
+  return out.map((o, i) => `[Part ${i + 1}]\n${o}`).join("\n");
+}
+
+function parseJSON(raw) {
+  const s = raw.replace(/```json|```/g, "");
+  return JSON.parse(s.slice(s.indexOf("{"), s.lastIndexOf("}") + 1));
+}
+
+async function distil() {
+  const t = $("in").value.trim();
+  setErr("");
+  if (t.length < 300) return setErr("Paste a longer transcript.");
+  $("go").disabled = true;
+  try {
+    let notes = t;
+    if (t.length > 14000) notes = await compress(t);
+    while (notes.length > 30000) notes = await compress(notes);
+    setStatus("Distilling...");
+    const j = parseJSON(await ai("final", notes));
+    current = j;
+    render(j);
+    setStatus("");
+  } catch (e) {
+    setErr("Failed: " + e.message);
+    setStatus("");
+  } finally {
+    $("go").disabled = false;
+  }
+}
+
+function el(tag, props = {}, kids = []) {
+  const n = Object.assign(document.createElement(tag), props);
+  kids.forEach(k => n.append(k));
+  return n;
+}
+function list(tag, items) { return el(tag, {}, (items || []).map(x => el("li", { textContent: x }))); }
+function card(title, body) { return el("section", { className: "card" }, [el("h2", { textContent: title }), body]); }
+
+function render(j) {
+  const r = $("result");
+  r.replaceChildren();
+  r.append(card(j.title || "Summary", el("div", { className: "thesis", textContent: j.thesis || "" })));
+  r.append(card("Key factors", list("ol", j.keyFactors)));
+  r.append(card("Takeaways", list("ul", j.takeaways)));
+  if (j.flashcards && j.flashcards.length) {
+    const g = el("div", { className: "fc" });
+    j.flashcards.forEach(c => {
+      const f = el("div", { className: "flash", textContent: c.q });
+      let shown = false;
+      f.onclick = () => { shown = !shown; f.textContent = shown ? c.a : c.q; f.classList.toggle("a", shown); };
+      g.append(f);
+    });
+    r.append(card("Flashcards", el("div", {}, [g, el("p", { className: "hint", textContent: "Click a card to flip it." })])));
+  }
+  const bar = el("div", { className: "row" }, [
+    el("button", { textContent: "Copy", onclick: copyIt }),
+    el("button", { textContent: "Save", onclick: saveIt })
+  ]);
+  r.append(bar);
+}
+
+function asText(j) {
+  return `${j.title}\n\n${j.thesis}\n\nKEY FACTORS\n` +
+    (j.keyFactors || []).map((x, i) => `${i + 1}. ${x}`).join("\n") +
+    `\n\nTAKEAWAYS\n` + (j.takeaways || []).map(x => `- ${x}`).join("\n");
+}
+function copyIt() { if (current) navigator.clipboard.writeText(asText(current)); }
+
+const getLib = () => { try { return JSON.parse(localStorage.getItem("sets") || "[]"); } catch { return []; } };
+function saveIt() {
+  if (!current) return;
+  const l = getLib();
+  l.unshift({ id: Date.now(), data: current });
+  localStorage.setItem("sets", JSON.stringify(l));
+  drawLib();
+}
+function drawLib() {
+  const l = getLib(), ul = $("lib");
+  $("libcard").hidden = !l.length;
+  ul.replaceChildren(...l.map(s => el("li", {}, [
+    el("a", { textContent: s.data.title || "Untitled", onclick: () => { current = s.data; render(s.data); window.scrollTo(0, 0); } }),
+    el("span", { className: "x", textContent: "delete", onclick: () => {
+      localStorage.setItem("sets", JSON.stringify(getLib().filter(x => x.id !== s.id))); drawLib(); } })
+  ])));
+}
+
+$("go").onclick = distil;
+$("clear").onclick = () => { $("in").value = ""; $("result").replaceChildren(); setErr(""); setStatus(""); };
+drawLib();
+</script>
+</body>
+</html>
