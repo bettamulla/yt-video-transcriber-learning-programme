@@ -212,7 +212,7 @@
         <div class="brand-name">distil<span>.</span></div>
       </a>
       <div class="top-actions">
-        <span class="pill hide-mobile" style="cursor:default;">Study smarter</span>
+        <button class="pill" id="accountBtn" type="button">Account</button>
         <button class="pill primary" id="newBtn" type="button">New distil</button>
       </div>
     </div>
@@ -255,7 +255,7 @@
 
     <div id="result"></div>
 
-    <section class="card lib" id="libcard" hidden>
+    <section class="card lib" id="libcard">
       <div class="lib-head">
         <div>
           <span class="card-label" style="margin-bottom:6px;">Your library</span>
@@ -264,6 +264,40 @@
         <span class="lib-count" id="libCount"></span>
       </div>
       <ul id="lib"></ul>
+      <p id="libEmpty" class="panel-sub" style="margin:6px 0 0;">No saved distils yet. Save one, or import a backup.</p>
+      <div class="row" style="margin-top:14px">
+        <button id="exportLib" type="button" class="btn-ghost">Export backup</button>
+        <button id="importLibBtn" type="button" class="btn-ghost">Import backup</button>
+        <input id="importLib" type="file" accept=".json,application/json" hidden>
+      </div>
+    </section>
+
+    <section class="card" id="accountCard" hidden>
+      <div class="lib-head">
+        <div>
+          <span class="card-label" style="margin-bottom:6px;">Account</span>
+          <p class="panel-title" style="margin:0;">Sync across devices</p>
+        </div>
+        <span class="lib-count" id="authState">Not signed in</span>
+      </div>
+      <p class="panel-sub" id="accountMsg" style="margin:0 0 14px;">Sign in to save your distils to Supabase and access them on any device.</p>
+      <div id="authForms">
+        <div style="display:grid; gap:10px; max-width:420px;">
+          <input id="authEmail" type="email" placeholder="Email" autocomplete="email" style="width:100%;background:#0d0d10;color:var(--text);border:1px solid #2f2f38;border-radius:10px;padding:12px 14px;font:inherit;">
+          <input id="authPass" type="password" placeholder="Password" autocomplete="current-password" style="width:100%;background:#0d0d10;color:var(--text);border:1px solid #2f2f38;border-radius:10px;padding:12px 14px;font:inherit;">
+        </div>
+        <div class="row">
+          <button id="signInBtn" type="button" class="primary">Sign in</button>
+          <button id="signUpBtn" type="button">Create account</button>
+        </div>
+      </div>
+      <div id="authSignedIn" hidden>
+        <div class="row">
+          <button id="syncBtn" type="button" class="primary">Sync now</button>
+          <button id="signOutBtn" type="button">Sign out</button>
+        </div>
+      </div>
+      <p class="hint" id="accountHint" style="margin-top:12px;">Free tier sync powered by Supabase. Configure SUPABASE_URL and SUPABASE_ANON_KEY in index.html.</p>
     </section>
 
     <p class="foot-note">Distil extracts the highest-value ideas from what you provide. It doesnâ€™t invent content.</p>
@@ -273,6 +307,22 @@
 const $ = id => document.getElementById(id);
 let pass = localStorage.getItem("pass") || "";
 let current = null;
+
+// Supabase (free tier) sync. Fill these in to enable cross-device sync.
+// In Supabase SQL editor, run:
+// create table if not exists distils (
+//   id bigint primary key,
+//   user_id uuid references auth.users(id) on delete cascade not null,
+//   title text,
+//   data jsonb not null,
+//   created_at timestamptz default now()
+// );
+// alter table distils enable row level security;
+// create policy "own distils" on distils for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+const SUPABASE_URL = "https://psrjayettkhqgajychxl.supabase.co";
+const SUPABASE_ANON_KEY = "sb_publishable_uCzv5tToGcytMYREBZvyRA_cpu0N8DP";
+let sb = null;
+let sbUser = null;
 
 const setStatus = t => $("status").textContent = t;
 const setErr = t => $("err").textContent = t || "";
@@ -324,9 +374,42 @@ async function compress(text) {
   return out.map((o, i) => `[Part ${i + 1}]\n${o}`).join("\n");
 }
 
+function normalizeSymbols(s) {
+  if (typeof s !== "string") return s;
+  return s
+    .replace(/\$\\rightarrow\$/g, "→")
+    .replace(/\$\\leftarrow\$/g, "←")
+    .replace(/\$\\leftrightarrow\$/g, "↔")
+    .replace(/\$\\Rightarrow\$/g, "⇒")
+    .replace(/\$\\Leftarrow\$/g, "⇐")
+    .replace(/\$\\Leftrightarrow\$/g, "⇔")
+    .replace(/\\rightarrow/g, "→")
+    .replace(/\\leftarrow/g, "←")
+    .replace(/\\leftrightarrow/g, "↔")
+    .replace(/\\Rightarrow/g, "⇒")
+    .replace(/\\Leftarrow/g, "⇐")
+    .replace(/\\Leftrightarrow/g, "⇔")
+    .replace(/\\uparrow/g, "↑")
+    .replace(/\\downarrow/g, "↓")
+    .replace(/\\times/g, "×")
+    .replace(/\\cdot/g, "·")
+    .replace(/\\approx/g, "≈")
+    .replace(/\\neq/g, "≠")
+    .replace(/\\leq/g, "≤")
+    .replace(/\\geq/g, "≥")
+    .replace(/\\pm/g, "±")
+    .replace(/\\%/g, "%")
+    .replace(/\$\s*([^$]+?)\s*\$/g, "$1");
+}
+
+function cleanResult(j) {
+  const fix = v => Array.isArray(v) ? v.map(fix) : (v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k,val]) => [k, fix(val)])) : normalizeSymbols(v));
+  return fix(j);
+}
+
 function parseJSON(raw) {
   const s = raw.replace(/```json|```/g, "");
-  return JSON.parse(s.slice(s.indexOf("{"), s.lastIndexOf("}") + 1));
+  return cleanResult(JSON.parse(s.slice(s.indexOf("{"), s.lastIndexOf("}") + 1)));
 }
 
 async function distil() {
@@ -418,25 +501,169 @@ function copyIt() {
 }
 
 const getLib = () => { try { return JSON.parse(localStorage.getItem("sets") || "[]"); } catch { return []; } };
+const setLib = (l) => localStorage.setItem("sets", JSON.stringify(l));
+
+async function loadSupabase() {
+  if (sb) return sb;
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return null;
+  try {
+    const mod = await import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm");
+    sb = mod.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    return sb;
+  } catch (e) {
+    console.warn("Supabase load failed", e);
+    setErr("Cloud sync unavailable: " + e.message);
+    return null;
+  }
+}
+
+function updateAccountUI() {
+  const configured = !!(SUPABASE_URL && SUPABASE_ANON_KEY);
+  $("authState").textContent = !configured ? "Not configured" : (sbUser ? (sbUser.email || "Signed in") : "Not signed in");
+  $("accountMsg").textContent = !configured
+    ? "Add your SUPABASE_URL and SUPABASE_ANON_KEY in index.html to enable cross-device sync."
+    : (sbUser ? "Signed in. Your distils sync to this account." : "Sign in to save your distils to Supabase and access them on any device.");
+  $("authForms").hidden = !configured || !!sbUser;
+  $("authSignedIn").hidden = !configured || !sbUser;
+  $("accountHint").textContent = configured
+    ? (sbUser ? "Cloud sync is on. Local backup still works." : "Free tier sync powered by Supabase.")
+    : "Free tier sync powered by Supabase. Configure SUPABASE_URL and SUPABASE_ANON_KEY in index.html.";
+}
+
+async function refreshAuth() {
+  const client = await loadSupabase();
+  if (!client) { updateAccountUI(); return; }
+  const { data } = await client.auth.getSession();
+  sbUser = data.session?.user || null;
+  updateAccountUI();
+  if (sbUser) await pullCloud();
+}
+
+async function signUp() {
+  const client = await loadSupabase(); if (!client) return setErr("Supabase is not configured.");
+  const email = $("authEmail").value.trim(), password = $("authPass").value;
+  if (!email || !password) return setErr("Enter email and password.");
+  setErr(""); setStatus("Creating account...");
+  const { data, error } = await client.auth.signUp({ email, password });
+  if (error) { setStatus(""); return setErr(error.message); }
+  sbUser = data.user || data.session?.user || null;
+  setStatus(sbUser ? "Account created." : "Check your email to confirm your account, then sign in.");
+  updateAccountUI();
+  if (sbUser) await pullCloud();
+}
+
+async function signIn() {
+  const client = await loadSupabase(); if (!client) return setErr("Supabase is not configured.");
+  const email = $("authEmail").value.trim(), password = $("authPass").value;
+  if (!email || !password) return setErr("Enter email and password.");
+  setErr(""); setStatus("Signing in...");
+  const { data, error } = await client.auth.signInWithPassword({ email, password });
+  if (error) { setStatus(""); return setErr(error.message); }
+  sbUser = data.user || null;
+  setStatus("Signed in.");
+  updateAccountUI();
+  await pullCloud();
+}
+
+async function signOut() {
+  const client = await loadSupabase(); if (!client) return;
+  await client.auth.signOut();
+  sbUser = null;
+  setStatus("Signed out.");
+  updateAccountUI();
+}
+
+async function pullCloud() {
+  const client = await loadSupabase();
+  if (!client || !sbUser) return;
+  setStatus("Syncing...");
+  const { data, error } = await client.from("distils").select("id,title,data,created_at").order("created_at", { ascending: false });
+  if (error) { setStatus(""); return setErr("Sync failed: " + error.message); }
+  const local = getLib();
+  const seen = new Set(local.map(s => String(s.id)));
+  const merged = [...local];
+  for (const row of (data || [])) {
+    const id = Number(row.id);
+    if (!seen.has(String(id)) && row.data) { merged.push({ id, data: row.data }); seen.add(String(id)); }
+  }
+  // keep newest first by id desc
+  merged.sort((a,b) => (b.id||0) - (a.id||0));
+  setLib(merged);
+  // push local-only items up
+  const cloudIds = new Set((data || []).map(r => String(r.id)));
+  const toPush = merged.filter(s => !cloudIds.has(String(s.id)));
+  for (const s of toPush) {
+    await client.from("distils").upsert({ id: s.id, user_id: sbUser.id, title: s.data?.title || "Untitled", data: s.data });
+  }
+  drawLib();
+  setStatus("Synced.");
+}
+
+async function cloudSave(item) {
+  const client = await loadSupabase();
+  if (!client || !sbUser) return;
+  const { error } = await client.from("distils").upsert({ id: item.id, user_id: sbUser.id, title: item.data?.title || "Untitled", data: item.data });
+  if (error) setErr("Cloud save failed: " + error.message);
+}
+async function cloudDelete(id) {
+  const client = await loadSupabase();
+  if (!client || !sbUser) return;
+  const { error } = await client.from("distils").delete().eq("id", id);
+  if (error) setErr("Cloud delete failed: " + error.message);
+}
+
 function saveIt() {
   if (!current) return;
   const l = getLib();
-  l.unshift({ id: Date.now(), data: current });
-  localStorage.setItem("sets", JSON.stringify(l));
+  const item = { id: Date.now(), data: current };
+  l.unshift(item);
+  setLib(l);
   drawLib();
+  cloudSave(item);
   const n = $("saveNote"); if (n) { n.textContent = "Saved to your library."; setTimeout(() => { if (n.textContent === "Saved to your library.") n.textContent = ""; }, 2000); }
 }
 function drawLib() {
   const l = getLib(), ul = $("lib");
-  $("libcard").hidden = !l.length;
+  $("libEmpty").hidden = l.length > 0;
   $("libCount").textContent = l.length ? (l.length + (l.length === 1 ? " item" : " items")) : "";
   ul.replaceChildren(...l.map(s => el("li", {}, [
     el("a", { textContent: s.data.title || "Untitled", href: "#", onclick: (e) => { e.preventDefault(); current = s.data; render(s.data); window.scrollTo({top: document.getElementById("result").offsetTop - 80, behavior: "smooth"}); } }),
     el("span", { className: "x", textContent: "Remove", role: "button", tabindex: "0", onclick: () => {
-      localStorage.setItem("sets", JSON.stringify(getLib().filter(x => x.id !== s.id))); drawLib(); },
-      onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); localStorage.setItem("sets", JSON.stringify(getLib().filter(x => x.id !== s.id))); drawLib(); } }
+      setLib(getLib().filter(x => x.id !== s.id)); drawLib(); cloudDelete(s.id); },
+      onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setLib(getLib().filter(x => x.id !== s.id)); drawLib(); cloudDelete(s.id); } }
     })
   ])));
+}
+
+function exportLib() {
+  const l = getLib();
+  const blob = new Blob([JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), sets: l }, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "distil-library.json";
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+async function importLib(file) {
+  try {
+    const raw = JSON.parse(await file.text());
+    const incoming = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.sets) ? raw.sets : null);
+    if (!incoming) throw new Error("Invalid backup file");
+    const existing = getLib();
+    const seen = new Set(existing.map(s => String(s.id)));
+    const merged = [...existing];
+    for (const s of incoming) {
+      if (s && s.data && typeof s.data === "object") {
+        const id = s.id && !seen.has(String(s.id)) ? s.id : Date.now() + Math.floor(Math.random()*10000);
+        if (!seen.has(String(id))) { merged.push({ id, data: s.data }); seen.add(String(id)); }
+      }
+    }
+    localStorage.setItem("sets", JSON.stringify(merged));
+    drawLib();
+    setStatus("Imported backup.");
+  } catch (e) {
+    setErr("Import failed: " + e.message);
+  }
 }
 
 function clean(t) {
@@ -467,8 +694,17 @@ $("in").ondrop = e => { e.preventDefault(); load([...e.dataTransfer.files]); };
 $("go").onclick = distil;
 $("clear").onclick = () => { $("in").value = ""; $("result").replaceChildren(); setErr(""); setStatus(""); updateMeta(); };
 $("newBtn").onclick = () => { window.scrollTo({top:0, behavior:"smooth"}); $("in").focus(); };
+$("exportLib").onclick = exportLib;
+$("importLibBtn").onclick = () => $("importLib").click();
+$("importLib").onchange = e => { const f = e.target.files[0]; if (f) importLib(f); e.target.value = ""; };
+$("accountBtn").onclick = () => { const c = $("accountCard"); c.hidden = !c.hidden; if (!c.hidden) { updateAccountUI(); c.scrollIntoView({behavior:"smooth", block:"start"}); } };
+$("signUpBtn").onclick = signUp;
+$("signInBtn").onclick = signIn;
+$("signOutBtn").onclick = signOut;
+$("syncBtn").onclick = pullCloud;
 drawLib();
 updateMeta();
+refreshAuth();
 </script>
 </body>
 </html>
