@@ -672,8 +672,6 @@ async function distil() {
         outline = parseJSON(await ai("outline", notes, tier));
         prog.doneStage("outline", "Outline");
       } catch (e) {
-        // Outline is a quality boost, not a hard dependency.
-        outline = null;
         prog.skipStage("outline", "Outline");
       }
     } else {
@@ -682,14 +680,7 @@ async function distil() {
 
     prog.setStage("distil", "Distil", `Distilling (${tierLabel(tier).toLowerCase()})...`);
     setStatus(`Distilling the key ideas (${tierLabel(tier).toLowerCase()})...`);
-    let finalInput = notes;
-    if (outline) {
-      const head = `THESIS THREAD:\n${outline.thesisThread || ""}\n\nMUST KEEP:\n${(outline.mustKeep || []).map(x => "- " + toText(x)).join("\n")}\n\nSIGNAL MAP:\n${(outline.signalMap || []).map(s => `- [${s.value || "?"}] ${s.part || ""}: ${s.why || ""} ${s.focus ? "(focus: " + s.focus + ")" : ""}`).join("\n")}\n\nNOTES:\n`;
-      const budget = 39000 - head.length;
-      const noteText = notes.length > budget ? notes.slice(0, Math.max(0, budget)) : notes;
-      finalInput = head + noteText;
-    }
-    let j = parseJSON(await ai("final", finalInput, tier, lens));
+    let j = parseJSON(await ai("final", finalInput(tier, notes, outline), tier, lens));
     if (outline && Array.isArray(outline.signalMap) && !Array.isArray(j.signalMap)) j.signalMap = outline.signalMap;
 
     if (tier === "long") {
@@ -700,13 +691,13 @@ async function distil() {
         if (critique && critique.verdict === "revise") {
           setStatus("Refining distil...");
           prog.setStage("critique", "Critique", "Refining weak spots...");
-          const reviseInput = finalInput + `\n\nEDITOR FEEDBACK (fix these, keep schema identical):\nIssues: ${(critique.issues||[]).join(" | ")}\nFixes: ${(critique.fixes||[]).join(" | ")}\nMissing: ${(critique.missing||[]).join(" | ")}\n\nDRAFT:\n${JSON.stringify(j)}`;
+          const reviseInput = finalInput(tier, notes, outline) + `\n\nEDITOR FEEDBACK (fix these, keep schema identical):\nIssues: ${(critique.issues||[]).join(" | ")}\nFixes: ${(critique.fixes||[]).join(" | ")}\nMissing: ${(critique.missing||[]).join(" | ")}\n\nDRAFT:\n${JSON.stringify(j)}`;
           const revised = parseJSON(await ai("final", reviseInput.slice(0, 39000), tier, lens));
           if (revised && revised.title) j = revised;
         }
         prog.doneStage("critique", "Critique");
       } catch (e) {
-        prog.skipStage("critique", "Critique"); // non-fatal
+        prog.skipStage("critique", "Critique");
       }
     } else {
       prog.skipStage("critique", "Critique");
@@ -716,7 +707,7 @@ async function distil() {
     if (j.reasoning) delete j.reasoning;
     j._meta = { tier, words, minutes: mins, lens };
     current = j;
-    prog.setStage("render", "Render", "Rendering...");
+    prog.setStage("render", "Rendering...");
     render(j);
     prog.finish();
     setStatus("");
@@ -1464,6 +1455,7 @@ refreshAuth();
 </script>
 </body>
 </html>
+
 
 
 
