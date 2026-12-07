@@ -38,46 +38,47 @@ function topicTokens(key) {
     .map(singular))];
 }
 
-// Picks up to six distinct keywords/bigrams from a distil's title, thesis, and top points.
-function extractTopicsFromDistil(d) {
-  const parts = [
-    d.thesis,
-    ...(d.keyFactors || []).slice(0, 6).map(toText),
-    ...(d.takeaways || []).slice(0, 4).map(toText)
-  ].filter(Boolean);
-  const words = normTopic(parts.join(" ")).split(" ").filter(w => w.length > 2 && !STOP.has(w) && !GENERIC_TOPIC.has(w) && !/^\d+$/.test(w));
-  const counts = new Map();
-  const bigrams = new Map();
-  words.forEach((w, i) => {
-    counts.set(w, (counts.get(w) || 0) + 1);
-    const w2 = words[i + 1];
-    if (w2 && !CONNECTOR.has(w2)) bigrams.set(w + " " + w2, (bigrams.get(w + " " + w2) || 0) + 1);
-  });
-  // A phrase has to repeat to be a topic; one-off adjacency is just noise.
-  bigrams.forEach((n, term) => { if (n >= 2) counts.set(term, n * 1.6); });
+// Every parsed field of a distil, weighted by how deliberate it is. The brain
+// should know everything that was consumed, not just the headline.
+function distilSegments(d) {
+  const segs = [];
+  const push = (text, weight) => { text = toText(text || "").trim(); if (text) segs.push({ text, weight }); };
+  push(d.title, 2.4);
+  push(d.thesis, 2);
+  (d.keyFactors || []).forEach(x => push(x, 1.5));
+  (d.takeaways || []).forEach(x => push(x, 1.4));
+  (d.signalMap || []).forEach(s => push([s.part, s.why, s.focus].filter(Boolean).join(" "), 1.2));
+  (d.parts || []).forEach(p => push([p.title, p.summary, ...(p.keyPoints || [])].filter(Boolean).join(" "), 1.2));
+  (d.flashcards || []).forEach(c => push([c.q, c.a].filter(Boolean).join(" "), 1));
+  return segs;
+}
 
-  // Title phrases are deliberate, so they survive even when seen once.
-  const titleWords = normTopic(d.title || "").split(" ");
-  titleWords.forEach(w => { if (w.length > 2 && !STOP.has(w) && !GENERIC_TOPIC.has(w)) counts.set(w, (counts.get(w) || 0) + 1); });
-  for (let i = 0; i < titleWords.length - 1; i++) {
-    const a = titleWords[i], b = titleWords[i + 1];
-    if (a.length > 2 && b.length > 2 && !STOP.has(a) && !STOP.has(b) && !CONNECTOR.has(a) && !CONNECTOR.has(b))
-      counts.set(a + " " + b, (counts.get(a + " " + b) || 0) + 2.2);
+// Ranks the terms of one distil across all of its fields. Phrases only form
+// between words that were actually adjacent in the text, so "objections are
+// questions" never becomes the fake topic "objections questions".
+function distilTerms(d) {
+  const scores = new Map(), snippets = new Map();
+  for (const { text, weight } of distilSegments(d)) {
+    const raw = normTopic(text).split(" ");
+    const kept = [];
+    raw.forEach((w, i) => {
+      if (w.length > 2 && !STOP.has(w) && !GENERIC_TOPIC.has(w) && !/^\d+$/.test(w)) kept.push({ w, i });
+    });
+    kept.forEach(({ w, i }, k) => {
+      scores.set(w, (scores.get(w) || 0) + weight);
+      if (!snippets.has(w)) snippets.set(w, text);
+      const nxt = kept[k + 1];
+      if (nxt && nxt.i === i + 1 && !CONNECTOR.has(nxt.w)) {
+        const term = w + " " + nxt.w;
+        scores.set(term, (scores.get(term) || 0) + weight * 1.6);
+        if (!snippets.has(term)) snippets.set(term, text);
+      }
+    });
   }
-
-  const out = [], seen = new Set();
-  // A term seen once is a passing word, not a topic. Title words get a +1, so
-  // they still clear this bar when the title mentions them once.
-  for (const [term, score] of [...counts.entries()].filter(([, s]) => s >= 2).sort((a, b) => b[1] - a[1])) {
-    const tokens = term.split(" ");
-    if (tokens.every(t => seen.has(t))) continue;
-    if (tokens.length === 1 && [...seen].some(s => s.includes(term))) continue;
-    out.push({ topic: titleCase(term), key: term, score });
-    tokens.forEach(t => seen.add(t));
-    if (out.length >= 6) break;
-  }
-  if (!out.length && d.title) out.push({ topic: d.title.slice(0, 40), key: normTopic(d.title), score: 1 });
-  return out;
+  return [...scores.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 12)
+    .map(([term, score]) => ({ term, score, snippet: snippets.get(term) }));
 }
 
 /* ---------- Brain model ---------- */
@@ -106,7 +107,7 @@ function makeTopic(tokens, label) {
     key: tokens.join(" "), tokens, label, aliasScore: new Map(),
     count: 0, score: 0, recentScore: 0, primaryCount: 0,
     firstSeen: Infinity, lastSeen: 0, distilIds: new Set(),
-    children: new Map()
+    memory: null, past: [], children: new Map()
   };
 }
 
@@ -144,18 +145,20 @@ function computeBrain(lib) {
     const d = item.data || {};
     const ts = Number(item.id) || now;
     const recency = Math.pow(0.5, Math.max(0, (now - ts) / DAY) / 30);
+    const from = d.title || "Untitled";
     totalWords += d._meta?.words || countWords([d.title, d.thesis, ...(d.keyFactors || []), ...(d.takeaways || [])].map(toText).join(" "));
 
     // Resolve this distil's mentions to canonical topics, strongest first,
     // keeping one mention per topic.
     const resolved = new Map();
-    for (const m of extractTopicsFromDistil(d)) {
-      const tokens = topicTokens(m.key);
+    for (const m of distilTerms(d)) {
+      const tokens = topicTokens(m.term);
       if (!tokens.length || tokens.every(x => GENERIC_TOPIC.has(x))) continue;
-      const t = findCanonical(tokens, canon) || register(tokens, m.topic);
-      t.aliasScore.set(m.topic, (t.aliasScore.get(m.topic) || 0) + m.score);
+      const label = titleCase(m.term);
+      const t = findCanonical(tokens, canon) || register(tokens, label);
+      t.aliasScore.set(label, (t.aliasScore.get(label) || 0) + m.score);
       const prev = resolved.get(t.key);
-      if (!prev || m.score > prev.score) resolved.set(t.key, { t, score: m.score });
+      if (!prev || m.score > prev.score) resolved.set(t.key, { t, score: m.score, snippet: m.snippet });
     }
     const list = [...resolved.values()].sort((a, b) => b.score - a.score);
     const primary = list[0];
@@ -163,6 +166,13 @@ function computeBrain(lib) {
     list.forEach((entry, idx) => {
       bump(entry.t, idx, ts, recency, item.id);
       if (idx === 0) entry.t.primaryCount += 1;
+      // Memory overwrite: the latest distil that talks about a topic replaces
+      // what the brain currently believes; the old belief becomes history.
+      const mem = entry.t.memory;
+      if (!mem || ts >= mem.at) {
+        if (mem) entry.t.past = [mem, ...entry.t.past].slice(0, 5);
+        entry.t.memory = { text: String(entry.snippet || "").slice(0, 160), at: ts, from };
+      }
     });
     // Everything else from this distil becomes detail under its main subject.
     for (const { t } of list.slice(1)) {
@@ -175,14 +185,15 @@ function computeBrain(lib) {
     distilKeys.push(list.map(x => x.t.key));
   }
 
-  // Level: a topic earns topic status by being a distil's main subject, by
-  // repeating across distils, or by the user promoting it. Manual demote wins.
+  // Level: the brain consolidates. Recurring themes are topics; a one-off is
+  // detail. User promotion/demotion overrides the automatic call.
   const levelOf = (t) => {
     if (hidden.has(t.key)) return "hidden";
     if (demoted.has(t.key)) return "micro";
     if (promoted.has(t.key)) return "topic";
-    if (t.primaryCount > 0) return "topic";
-    return t.distilIds.size >= 2 && t.count >= 3 ? "topic" : "micro";
+    if (t.distilIds.size >= 2 && t.count >= 3) return "topic";
+    if (t.primaryCount > 0 && lib.length <= 2) return "topic";
+    return "micro";
   };
 
   const all = [...topics.values()].filter(t => !hidden.has(t.key)).map(t => {
@@ -196,8 +207,20 @@ function computeBrain(lib) {
     t.distilCount = t.distilIds.size;
     return t;
   });
-  const mains = all.filter(t => t.level === "topic");
+
+  // A tiny library has nothing recurring yet, so show its strongest themes
+  // anyway instead of an empty brain. An explicit demotion always wins: the
+  // floor must never resurrect a topic the user just pushed down.
+  let mains = all.filter(t => t.level === "topic");
+  if (mains.length < Math.min(3, all.length)) {
+    const need = Math.min(3, all.length) - mains.length;
+    all.filter(t => t.level === "micro" && !demoted.has(t.key)).sort((a, b) => b.score - a.score).slice(0, need)
+      .forEach(t => { t.level = "topic"; t.provisional = true; });
+    mains = all.filter(t => t.level === "topic");
+  }
   const micros = all.filter(t => t.level === "micro");
+  const topicIndex = new Map(all.map(t => [t.key, t]));
+  brainTopics = topicIndex;
 
   // Attach each microtopic to its strongest parent for display, and give every
   // main topic its folded detail chips.
@@ -210,7 +233,8 @@ function computeBrain(lib) {
   }
   for (const t of mains) {
     t.micro = [...t.children.values()]
-      .filter(c => parentOf.get(c.key)?.parent === t.key && topics.get(c.key)?.level === "micro")
+      .filter(c => parentOf.get(c.key)?.parent === t.key && topicIndex.get(c.key)?.level === "micro")
+      .map(c => ({ ...c, label: topicIndex.get(c.key)?.label || c.label }))
       .sort((a, b) => b.score - a.score);
   }
 
@@ -256,6 +280,7 @@ function computeBrain(lib) {
 
 /* ---------- Rendering ---------- */
 let lastBrain = null;
+let brainTopics = new Map(); // canonical key -> topic, for chips and the editor
 
 function statCard(num, label) {
   return el("div", { className: "stat" }, [
@@ -417,16 +442,24 @@ function renderTopicList(wrap, items, max, rightText, scoreKey = "score", showNe
       el("div", { className: "topic-bar" }, [el("span", { style: `width:${pct}%` })]),
       showNew ? el("span", { className: "topic-new", textContent: "New" }) : el("span", { className: "topic-count", textContent: rightText(t) })
     ]);
+    const detail = [];
+    if (t.memory) {
+      detail.push(el("div", {
+        className: "topic-memory", textContent: t.memory.text,
+        title: `Latest context, from “${t.memory.from}”`
+      }));
+    }
     if (t.micro && t.micro.length) {
       const chips = t.micro.slice(0, 5).map(c =>
         el("button", {
           className: "micro-chip", type: "button", textContent: c.label,
           title: `${c.label} · seen ${c.count}× under this topic`,
-          onclick: () => editTopic({ key: c.key, label: c.label, level: "micro" })
+          onclick: () => editTopic(brainTopics.get(c.key) || { key: c.key, label: c.label, level: "micro" })
         }));
       if (t.micro.length > 5) chips.push(el("span", { className: "micro-chip more", textContent: "+" + (t.micro.length - 5) }));
-      row.append(el("div", { className: "micro-row" }, chips));
+      detail.push(el("div", { className: "micro-row" }, chips));
     }
+    if (detail.length) row.append(el("div", { className: "topic-detail" }, detail));
     wrap.append(row);
   });
 }
@@ -438,6 +471,13 @@ function editTopic(t) {
   editing = t;
   $("topicName").value = t.label;
   $("topicPromoteBtn").textContent = t.level === "topic" ? "Demote to microtopic" : "Promote to topic";
+  const mem = $("topicMemory");
+  mem.replaceChildren();
+  if (t.memory) {
+    mem.append(el("div", { className: "now", textContent: "Current memory: " + t.memory.text }));
+    mem.append(el("div", { textContent: `Learned from “${t.memory.from}”.` }));
+    (t.past || []).slice(0, 2).forEach(p => mem.append(el("div", { textContent: "Earlier: " + p.text })));
+  }
   $("topicDialog").showModal();
   $("topicName").select();
 }

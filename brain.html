@@ -45,7 +45,7 @@
       <div class="card-head">
         <div>
           <div class="card-label">Topics</div>
-          <p class="panel-sub">Click a topic to rename, hide, or promote it. Smaller topics fold underneath their main topic until they repeat enough to stand alone.</p>
+          <p class="panel-sub">Click a topic to rename, hide, or promote it. The brain reads every field of every distil, folds smaller topics underneath until they repeat, and lets newer context overwrite what it remembers.</p>
         </div>
         <div class="chips">
           <span class="count" id="brainCount"></span>
@@ -116,6 +116,7 @@
       <h3>Edit topic</h3>
       <p>Rename it, or hide it from your brain.</p>
       <input class="field" id="topicName" type="text" maxlength="60" aria-label="Topic name" autocomplete="off">
+      <div id="topicMemory" class="topic-memory-box"></div>
       <div class="row">
         <button type="submit" value="rename" class="primary">Save name</button>
         <button type="submit" value="promote" formnovalidate id="topicPromoteBtn">Promote to topic</button>
