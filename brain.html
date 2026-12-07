@@ -45,11 +45,11 @@
       <div class="card-head">
         <div>
           <div class="card-label">Topics</div>
-          <p class="panel-sub">Click a topic to rename or hide it.</p>
+          <p class="panel-sub">Click a topic to rename, hide, or promote it. Smaller topics fold underneath their main topic until they repeat enough to stand alone.</p>
         </div>
         <div class="chips">
           <span class="count" id="brainCount"></span>
-          <button id="brainReset" type="button" class="btn-ghost btn-sm" title="Clear topic renames and hidden topics">Reset edits</button>
+          <button id="brainReset" type="button" class="btn-ghost btn-sm" title="Clear topic renames, hidden and promoted topics">Reset edits</button>
         </div>
       </div>
 
@@ -64,6 +64,7 @@
         <div class="legend" aria-hidden="true">
           <span><i class="fresh"></i>Touched in the last 30 days</span>
           <span><i class="old"></i>Older</span>
+          <span><i class="micro"></i>Microtopic folded underneath</span>
         </div>
       </div>
 
@@ -117,6 +118,7 @@
       <input class="field" id="topicName" type="text" maxlength="60" aria-label="Topic name" autocomplete="off">
       <div class="row">
         <button type="submit" value="rename" class="primary">Save name</button>
+        <button type="submit" value="promote" formnovalidate id="topicPromoteBtn">Promote to topic</button>
         <button type="submit" value="hide" formnovalidate>Hide topic</button>
         <button type="submit" value="cancel" class="btn-ghost" formnovalidate>Cancel</button>
       </div>

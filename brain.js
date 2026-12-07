@@ -8,24 +8,67 @@ function titleCase(s) {
   return s.split(" ").filter(Boolean).map(w => w.length <= 3 && w !== w.toLowerCase() ? w : w[0].toUpperCase() + w.slice(1)).join(" ");
 }
 
+// Words that carry no topic meaning on their own. They may still appear inside
+// a phrase ("sales process"), but never become a topic by themselves.
+const GENERIC_TOPIC = new Set("thing things stuff people person someone everyone anybody something anything way ways lot lots bit part parts point points idea ideas fact facts really actually basically simply maybe probably course video videos transcript transcripts".split(" "));
+// Connectors glue words together in a title but are not part of a concept.
+const CONNECTOR = new Set("without within between through across around about into over under after before during against toward towards upon per via versus vs".split(" "));
+
+// Crude but stable plural fold so "objections" and "objection" share a key.
+function singular(w) {
+  if (w.length <= 3 || /\d/.test(w) || /(ss|us|is)$/.test(w)) return w;
+  if (w.endsWith("ies")) return w.slice(0, -3) + "y";
+  if (/(ses|xes|zes|ches|shes)$/.test(w)) return w.slice(0, -2);
+  if (w.endsWith("s")) return w.slice(0, -1);
+  return w;
+}
+
+// Light stem so "pricing"/"price" and "handling"/"handle" compare equal.
+function stem(w) {
+  w = singular(w);
+  if (w.length > 5 && w.endsWith("ing")) w = w.slice(0, -3);
+  else if (w.length > 4 && w.endsWith("ed")) w = w.slice(0, -2);
+  if (w.length > 4 && w.endsWith("e")) w = w.slice(0, -1);
+  return w;
+}
+
+function topicTokens(key) {
+  return [...new Set(normTopic(key).split(" ")
+    .filter(w => w.length > 2 && !STOP.has(w) && !/^\d+$/.test(w))
+    .map(singular))];
+}
+
 // Picks up to six distinct keywords/bigrams from a distil's title, thesis, and top points.
 function extractTopicsFromDistil(d) {
-  const parts = [];
-  if (d.title) parts.push(d.title);
-  if (d.thesis) parts.push(d.thesis);
-  (d.keyFactors || []).slice(0, 6).forEach(x => parts.push(toText(x)));
-  (d.takeaways || []).slice(0, 4).forEach(x => parts.push(toText(x)));
-
-  const words = normTopic(parts.join(" ")).split(" ").filter(w => w.length > 2 && !STOP.has(w) && !/^\d+$/.test(w));
+  const parts = [
+    d.thesis,
+    ...(d.keyFactors || []).slice(0, 6).map(toText),
+    ...(d.takeaways || []).slice(0, 4).map(toText)
+  ].filter(Boolean);
+  const words = normTopic(parts.join(" ")).split(" ").filter(w => w.length > 2 && !STOP.has(w) && !GENERIC_TOPIC.has(w) && !/^\d+$/.test(w));
   const counts = new Map();
+  const bigrams = new Map();
   words.forEach((w, i) => {
     counts.set(w, (counts.get(w) || 0) + 1);
     const w2 = words[i + 1];
-    if (w2 && !STOP.has(w2)) counts.set(w + " " + w2, (counts.get(w + " " + w2) || 0) + 1.6);
+    if (w2 && !CONNECTOR.has(w2)) bigrams.set(w + " " + w2, (bigrams.get(w + " " + w2) || 0) + 1);
   });
+  // A phrase has to repeat to be a topic; one-off adjacency is just noise.
+  bigrams.forEach((n, term) => { if (n >= 2) counts.set(term, n * 1.6); });
+
+  // Title phrases are deliberate, so they survive even when seen once.
+  const titleWords = normTopic(d.title || "").split(" ");
+  titleWords.forEach(w => { if (w.length > 2 && !STOP.has(w) && !GENERIC_TOPIC.has(w)) counts.set(w, (counts.get(w) || 0) + 1); });
+  for (let i = 0; i < titleWords.length - 1; i++) {
+    const a = titleWords[i], b = titleWords[i + 1];
+    if (a.length > 2 && b.length > 2 && !STOP.has(a) && !STOP.has(b) && !CONNECTOR.has(a) && !CONNECTOR.has(b))
+      counts.set(a + " " + b, (counts.get(a + " " + b) || 0) + 2.2);
+  }
 
   const out = [], seen = new Set();
-  for (const [term, score] of [...counts.entries()].sort((a, b) => b[1] - a[1])) {
+  // A term seen once is a passing word, not a topic. Title words get a +1, so
+  // they still clear this bar when the title mentions them once.
+  for (const [term, score] of [...counts.entries()].filter(([, s]) => s >= 2).sort((a, b) => b[1] - a[1])) {
     const tokens = term.split(" ");
     if (tokens.every(t => seen.has(t))) continue;
     if (tokens.length === 1 && [...seen].some(s => s.includes(term))) continue;
@@ -38,14 +81,64 @@ function extractTopicsFromDistil(d) {
 }
 
 /* ---------- Brain model ---------- */
+
+// Finds the existing canonical topic a mention belongs to. Exact stem sets
+// match first; otherwise a mention that is a subset of a longer one (sharing at
+// least half its stems) folds into it. Deliberately conservative: related
+// topics stay separate, only the same concept merges.
+function findCanonical(tokens, canon) {
+  const stems = [...new Set(tokens.map(stem))];
+  const setKey = stems.slice().sort().join("|");
+  if (canon.has(setKey)) return canon.get(setKey);
+  let best = null;
+  for (const t of canon.values()) {
+    const inter = stems.filter(x => t.stems.has(x)).length;
+    const union = new Set([...stems, ...t.stems]).size;
+    const j = inter / union;
+    const subset = inter === Math.min(stems.length, t.stems.size);
+    if (subset && j >= 0.5 && (!best || j > best.j)) best = { t, j };
+  }
+  return best ? best.t : null;
+}
+
+function makeTopic(tokens, label) {
+  return {
+    key: tokens.join(" "), tokens, label, aliasScore: new Map(),
+    count: 0, score: 0, recentScore: 0, primaryCount: 0,
+    firstSeen: Infinity, lastSeen: 0, distilIds: new Set(),
+    children: new Map()
+  };
+}
+
 function computeBrain(lib) {
   const now = Date.now();
   const prefs = getBrainPrefs();
   const hidden = new Set((prefs.hidden || []).map(normTopic));
   const renames = prefs.renames || {};
-  const topicMap = new Map();
-  const co = new Map();
+  const promoted = new Set((prefs.promoted || []).map(normTopic));
+  const demoted = new Set((prefs.demoted || []).map(normTopic));
+  const canon = new Map(); // sorted token set -> topic
+  const topics = new Map(); // canonical key -> topic
+  const distilKeys = []; // topic keys per distil, for the co-occurrence graph
   let totalWords = 0;
+
+  const register = (tokens, label) => {
+    const t = makeTopic(tokens, label);
+    t.stems = new Set(tokens.map(stem));
+    topics.set(t.key, t);
+    canon.set([...t.stems].sort().join("|"), t);
+    return t;
+  };
+  const bump = (t, idx, ts, recency, distilId) => {
+    const w = 1 + recency + Math.max(0, 0.3 - idx * 0.03);
+    t.count += 1;
+    t.score += w;
+    t.recentScore += recency * (1 + Math.max(0, 0.3 - idx * 0.03));
+    t.firstSeen = Math.min(t.firstSeen, ts);
+    t.lastSeen = Math.max(t.lastSeen, ts);
+    t.distilIds.add(distilId);
+    return w;
+  };
 
   for (const item of lib) {
     const d = item.data || {};
@@ -53,47 +146,107 @@ function computeBrain(lib) {
     const recency = Math.pow(0.5, Math.max(0, (now - ts) / DAY) / 30);
     totalWords += d._meta?.words || countWords([d.title, d.thesis, ...(d.keyFactors || []), ...(d.takeaways || [])].map(toText).join(" "));
 
-    const keys = [];
-    extractTopicsFromDistil(d).filter(t => !hidden.has(t.key)).forEach((t, idx) => {
-      keys.push(t.key);
-      const weight = 1 + recency + Math.max(0, 0.3 - idx * 0.03);
-      const cur = topicMap.get(t.key) || { key: t.key, label: renames[t.key] || t.topic, count: 0, score: 0, recentScore: 0, firstSeen: ts, lastSeen: ts };
-      cur.count += 1;
-      cur.score += weight;
-      cur.recentScore += recency * (1 + Math.max(0, 0.3 - idx * 0.03));
-      cur.firstSeen = Math.min(cur.firstSeen, ts);
-      cur.lastSeen = Math.max(cur.lastSeen, ts);
-      if (renames[t.key]) cur.label = renames[t.key];
-      else if (t.topic.length > cur.label.length) cur.label = t.topic;
-      topicMap.set(t.key, cur);
+    // Resolve this distil's mentions to canonical topics, strongest first,
+    // keeping one mention per topic.
+    const resolved = new Map();
+    for (const m of extractTopicsFromDistil(d)) {
+      const tokens = topicTokens(m.key);
+      if (!tokens.length || tokens.every(x => GENERIC_TOPIC.has(x))) continue;
+      const t = findCanonical(tokens, canon) || register(tokens, m.topic);
+      t.aliasScore.set(m.topic, (t.aliasScore.get(m.topic) || 0) + m.score);
+      const prev = resolved.get(t.key);
+      if (!prev || m.score > prev.score) resolved.set(t.key, { t, score: m.score });
+    }
+    const list = [...resolved.values()].sort((a, b) => b.score - a.score);
+    const primary = list[0];
+    if (!primary) continue;
+    list.forEach((entry, idx) => {
+      bump(entry.t, idx, ts, recency, item.id);
+      if (idx === 0) entry.t.primaryCount += 1;
     });
-    for (let i = 0; i < keys.length; i++) {
-      for (let j = i + 1; j < keys.length; j++) {
-        const id = keys[i] < keys[j] ? keys[i] + "|" + keys[j] : keys[j] + "|" + keys[i];
+    // Everything else from this distil becomes detail under its main subject.
+    for (const { t } of list.slice(1)) {
+      const c = primary.t.children.get(t.key) || { key: t.key, label: t.label, count: 0, score: 0 };
+      c.count += 1;
+      c.score += 1 + recency;
+      if (t.label.length > c.label.length) c.label = t.label;
+      primary.t.children.set(t.key, c);
+    }
+    distilKeys.push(list.map(x => x.t.key));
+  }
+
+  // Level: a topic earns topic status by being a distil's main subject, by
+  // repeating across distils, or by the user promoting it. Manual demote wins.
+  const levelOf = (t) => {
+    if (hidden.has(t.key)) return "hidden";
+    if (demoted.has(t.key)) return "micro";
+    if (promoted.has(t.key)) return "topic";
+    if (t.primaryCount > 0) return "topic";
+    return t.distilIds.size >= 2 && t.count >= 3 ? "topic" : "micro";
+  };
+
+  const all = [...topics.values()].filter(t => !hidden.has(t.key)).map(t => {
+    if (renames[t.key]) t.label = renames[t.key];
+    else {
+      // Most-seen alias wins; on a tie the more specific (longer) one does.
+      const best = [...t.aliasScore.entries()].sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)[0];
+      if (best && best[0].length <= 48) t.label = best[0];
+    }
+    t.level = levelOf(t);
+    t.distilCount = t.distilIds.size;
+    return t;
+  });
+  const mains = all.filter(t => t.level === "topic");
+  const micros = all.filter(t => t.level === "micro");
+
+  // Attach each microtopic to its strongest parent for display, and give every
+  // main topic its folded detail chips.
+  const parentOf = new Map();
+  for (const t of mains) {
+    for (const c of t.children.values()) {
+      const cur = parentOf.get(c.key);
+      if (!cur || c.score > cur.score) parentOf.set(c.key, { parent: t.key, score: c.score });
+    }
+  }
+  for (const t of mains) {
+    t.micro = [...t.children.values()]
+      .filter(c => parentOf.get(c.key)?.parent === t.key && topics.get(c.key)?.level === "micro")
+      .sort((a, b) => b.score - a.score);
+  }
+
+  const mostExplored = [...mains].sort((a, b) => b.score - a.score || b.count - a.count).slice(0, 8);
+  const currentlyLearning = mains.filter(t => now - t.lastSeen <= 30 * DAY).sort((a, b) => b.recentScore - a.recentScore || b.lastSeen - a.lastSeen).slice(0, 8);
+  const newTopics = mains.filter(t => now - t.firstSeen <= 14 * DAY).sort((a, b) => b.firstSeen - a.firstSeen || b.score - a.score).slice(0, 8);
+
+  // Co-occurrence only between topic-level nodes, so the graph stays meaningful
+  // instead of becoming a hairball of every extracted word.
+  const mainKeys = new Set(mains.map(t => t.key));
+  const co = new Map();
+  for (const keys of distilKeys) {
+    const ks = keys.filter(k => mainKeys.has(k));
+    for (let i = 0; i < ks.length; i++) {
+      for (let j = i + 1; j < ks.length; j++) {
+        const id = ks[i] < ks[j] ? ks[i] + "|" + ks[j] : ks[j] + "|" + ks[i];
         co.set(id, (co.get(id) || 0) + 1);
       }
     }
   }
 
-  const topics = [...topicMap.values()];
-  const mostExplored = [...topics].sort((a, b) => b.score - a.score || b.count - a.count).slice(0, 8);
-  const currentlyLearning = topics.filter(t => now - t.lastSeen <= 30 * DAY).sort((a, b) => b.recentScore - a.recentScore || b.lastSeen - a.lastSeen).slice(0, 8);
-  const newTopics = topics.filter(t => now - t.firstSeen <= 14 * DAY).sort((a, b) => b.firstSeen - a.firstSeen || b.score - a.score).slice(0, 8);
-
-  const topScore = Math.max(1, ...topics.map(t => t.score));
-  const nodes = [...topics].sort((a, b) => b.score - a.score).slice(0, 18).map(t => ({
+  const topScore = Math.max(1, ...mains.map(t => t.score));
+  const nodes = [...mains].sort((a, b) => b.score - a.score).slice(0, 12).map(t => ({
     ...t,
-    radius: 10 + Math.min(18, (t.score / topScore) * 18)
+    radius: 9 + Math.min(16, (t.score / topScore) * 16)
   }));
   const nodeKeys = new Set(nodes.map(n => n.key));
   const edges = [...co.entries()]
     .map(([id, w]) => { const [a, b] = id.split("|"); return { a, b, w }; })
     .filter(e => nodeKeys.has(e.a) && nodeKeys.has(e.b))
     .sort((a, b) => b.w - a.w)
-    .slice(0, 28);
+    .slice(0, 16);
 
   return {
-    topicsCount: topics.length, distils: lib.length, totalWords,
+    topicsCount: mains.length, microCount: micros.length,
+    distils: lib.length, totalWords,
     mostExplored, currentlyLearning, newTopics, nodes, edges,
     maxScore: Math.max(1, ...mostExplored.map(t => t.score)),
     maxRecent: Math.max(1, ...currentlyLearning.map(t => t.recentScore)),
@@ -123,16 +276,60 @@ function renderBrain() {
 
   const b = lastBrain = computeBrain(lib);
   $("brainStats").replaceChildren(
-    statCard(String(b.topicsCount), "Topics found"),
+    statCard(String(b.topicsCount), "Topics"),
+    statCard(String(b.microCount), "Microtopics"),
     statCard(String(b.distils), b.distils === 1 ? "Distil" : "Distils"),
-    statCard(fmtDuration(estimateMinutes(b.totalWords)), "Content distilled"),
-    statCard(String(b.newTopics.length), "New topics")
+    statCard(fmtDuration(estimateMinutes(b.totalWords)), "Content distilled")
   );
   drawBrainMap(b);
   renderTopicList($("brainNow"), b.currentlyLearning, b.maxRecent, t => `${t.count}×`, "recentScore");
-  renderTopicList($("brainTop"), b.mostExplored, b.maxScore, t => `${t.count} distil${t.count === 1 ? "" : "s"}`);
+  renderTopicList($("brainTop"), b.mostExplored, b.maxScore, t => `${t.distilCount} distil${t.distilCount === 1 ? "" : "s"}`);
   renderTopicList($("brainNew"), b.newTopics, b.maxNew, () => "", "score", true);
   updatePracticeStatus();
+}
+
+// Deterministic force layout: connected topics pull together, everything else
+// pushes apart, so the map clusters by meaning instead of sitting on an ellipse.
+function layoutNodes(nodes, edges, w, h, small) {
+  const cx = w / 2, cy = h / 2, n = nodes.length;
+  nodes.forEach((node, i) => {
+    const a = (i / n) * Math.PI * 2 - Math.PI / 2;
+    node.x = cx + Math.cos(a) * w * 0.27;
+    node.y = cy + Math.sin(a) * h * 0.27;
+  });
+  const byKey = new Map(nodes.map(x => [x.key, x]));
+  const padX = 52, padY = 36;
+  for (let it = 0; it < 160; it++) {
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        const a = nodes[i], z = nodes[j];
+        let dx = z.x - a.x, dy = z.y - a.y;
+        const d = Math.hypot(dx, dy) || 0.01;
+        const min = a.radius + z.radius + (small ? 26 : 42);
+        if (d < min) {
+          const push = ((min - d) / d) * 0.5;
+          a.x -= dx * push; a.y -= dy * push;
+          z.x += dx * push; z.y += dy * push;
+        }
+      }
+    }
+    for (const e of edges) {
+      const a = byKey.get(e.a), z = byKey.get(e.b);
+      if (!a || !z) continue;
+      const dx = z.x - a.x, dy = z.y - a.y;
+      const d = Math.hypot(dx, dy) || 0.01;
+      const target = a.radius + z.radius + (small ? 40 : 64);
+      const pull = ((d - target) / d) * 0.015;
+      a.x += dx * pull; a.y += dy * pull;
+      z.x -= dx * pull; z.y -= dy * pull;
+    }
+    nodes.forEach(nd => {
+      nd.x += (cx - nd.x) * 0.008;
+      nd.y += (cy - nd.y) * 0.008;
+      nd.x = Math.max(padX, Math.min(w - padX, nd.x));
+      nd.y = Math.max(padY, Math.min(h - padY - 8, nd.y));
+    });
+  }
 }
 
 function drawBrainMap(b) {
@@ -147,7 +344,7 @@ function drawBrainMap(b) {
 
   const small = w < 520;
   const scale = Math.min(1, w / 700);
-  const nodes = b.nodes.slice(0, small ? 10 : 18).map(n => ({ ...n, radius: n.radius * (small ? Math.max(0.6, scale) : 1) }));
+  const nodes = b.nodes.slice(0, small ? 8 : 12).map(n => ({ ...n, radius: n.radius * (small ? Math.max(0.6, scale) : 1) }));
   if (!nodes.length) {
     ctx.fillStyle = "#8f90a3";
     ctx.font = "13px 'DM Sans', sans-serif";
@@ -155,65 +352,55 @@ function drawBrainMap(b) {
     return;
   }
 
-  // Deterministic layout on a loose ellipse sized to the canvas, clamped inside it.
-  const cx = w / 2, cy = h / 2;
-  const rx = w * 0.34, ry = h * 0.32;
-  nodes.forEach((n, i) => {
-    const a = (i / nodes.length) * Math.PI * 2 - Math.PI / 2;
-    const jitter = ((i * 29) % 7 - 3) * 6;
-    n.x = Math.max(48, Math.min(w - 48, cx + Math.cos(a) * (rx + jitter) * (0.78 + (i % 3) * 0.11)));
-    n.y = Math.max(32, Math.min(h - 32, cy + Math.sin(a) * (ry + jitter) * (0.78 + ((i + 1) % 3) * 0.1)));
-  });
-  // Push overlapping nodes apart (deterministic), keeping room for labels.
-  for (let pass = 0; pass < 80; pass++) {
-    for (let i = 0; i < nodes.length; i++) {
-      for (let j = i + 1; j < nodes.length; j++) {
-        const a = nodes[i], z = nodes[j];
-        let dx = z.x - a.x, dy = z.y - a.y;
-        const d = Math.hypot(dx, dy) || 0.01;
-        const min = a.radius + z.radius + (small ? 24 : 34);
-        if (d < min) {
-          const push = (min - d) / 2;
-          dx /= d; dy /= d;
-          a.x -= dx * push; a.y -= dy * push;
-          z.x += dx * push; z.y += dy * push;
-        }
-      }
-    }
-    nodes.forEach(n => {
-      n.x = Math.max(44, Math.min(w - 44, n.x));
-      n.y = Math.max(30, Math.min(h - 38, n.y));
-    });
-  }
+  layoutNodes(nodes, b.edges, w, h, small);
   const byKey = new Map(nodes.map(n => [n.key, n]));
 
-  b.edges.forEach(e => {
+  // Edges first: thin curved links, brighter where two topics keep appearing together.
+  b.edges.forEach((e, i) => {
     const a = byKey.get(e.a), z = byKey.get(e.b);
     if (!a || !z) return;
-    ctx.strokeStyle = "rgba(109,92,255,0.25)";
-    ctx.lineWidth = Math.min(2.5, 0.6 + e.w * 0.6);
-    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(z.x, z.y); ctx.stroke();
+    const dx = z.x - a.x, dy = z.y - a.y, len = Math.hypot(dx, dy) || 1;
+    const bend = (i % 2 ? 1 : -1) * Math.min(30, len * 0.12);
+    const cx = (a.x + z.x) / 2 - (dy / len) * bend;
+    const cy = (a.y + z.y) / 2 + (dx / len) * bend;
+    ctx.strokeStyle = `rgba(109,92,255,${Math.min(0.5, 0.1 + e.w * 0.08)})`;
+    ctx.lineWidth = Math.min(2.2, 0.5 + e.w * 0.4);
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.quadraticCurveTo(cx, cy, z.x, z.y); ctx.stroke();
   });
 
   const now = Date.now();
   nodes.forEach(n => {
     const fresh = (now - (n.lastSeen || now)) / DAY <= 30;
-    ctx.beginPath();
-    ctx.fillStyle = fresh ? "rgba(53,198,214,0.18)" : "rgba(109,92,255,0.10)";
-    ctx.arc(n.x, n.y, n.radius + 6, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.fillStyle = fresh ? "rgba(109,92,255,0.95)" : "rgba(130,110,210,0.55)";
-    ctx.arc(n.x, n.y, n.radius, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = fresh ? "rgba(53,198,214,0.55)" : "rgba(120,120,150,0.35)";
+    const hot = n.score / Math.max(1, b.maxScore);
+    // Soft halo: depth without extra nodes.
+    const glow = ctx.createRadialGradient(n.x, n.y, n.radius * 0.4, n.x, n.y, n.radius + 16);
+    glow.addColorStop(0, fresh ? "rgba(53,198,214,0.22)" : "rgba(109,92,255,0.14)");
+    glow.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(n.x, n.y, n.radius + 16, 0, Math.PI * 2); ctx.fill();
+    // Lit core: brighter on the side light comes from.
+    const core = ctx.createRadialGradient(n.x - n.radius * 0.35, n.y - n.radius * 0.35, 1, n.x, n.y, n.radius);
+    core.addColorStop(0, fresh ? "#8feef7" : "#c3b5ff");
+    core.addColorStop(1, fresh ? "rgba(53,198,214,0.92)" : "rgba(109,92,255,0.78)");
+    ctx.fillStyle = core;
+    ctx.beginPath(); ctx.arc(n.x, n.y, n.radius, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = fresh ? "rgba(53,198,214,0.65)" : "rgba(130,110,210,0.45)";
     ctx.lineWidth = 1;
     ctx.stroke();
-    ctx.fillStyle = "#ececf2";
+    // Microtopic satellites: the detail folded underneath, hinted not listed.
+    const satellites = Math.min(3, n.micro?.length || 0);
+    for (let s = 0; s < satellites; s++) {
+      const a = -Math.PI / 2 + (s - (satellites - 1) / 2) * 0.9;
+      ctx.beginPath();
+      ctx.fillStyle = "rgba(53,198,214,0.55)";
+      ctx.arc(n.x + Math.cos(a) * (n.radius + 6), n.y + Math.sin(a) * (n.radius + 6), 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = hot > 0.55 ? "#f2f2f7" : "#c9c9d6";
     ctx.font = `600 ${small ? 10 : 11}px 'DM Sans', sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(n.label.length > 16 ? n.label.slice(0, 15) + "…" : n.label, n.x, n.y + n.radius + 12);
+    ctx.fillText(n.label.length > 18 ? n.label.slice(0, 17) + "…" : n.label, n.x, n.y + n.radius + 13);
   });
 }
 
@@ -225,20 +412,32 @@ function renderTopicList(wrap, items, max, rightText, scoreKey = "score", showNe
   }
   items.forEach(t => {
     const pct = Math.max(8, Math.round((t[scoreKey] / max) * 100));
-    wrap.append(el("div", { className: "topic-row" }, [
-      el("button", { className: "topic-name", type: "button", textContent: t.label, title: "Rename or hide “" + t.label + "”", onclick: () => editTopic(t) }),
+    const row = el("div", { className: "topic-row" }, [
+      el("button", { className: "topic-name", type: "button", textContent: t.label, title: "Rename, hide, or promote “" + t.label + "”", onclick: () => editTopic(t) }),
       el("div", { className: "topic-bar" }, [el("span", { style: `width:${pct}%` })]),
       showNew ? el("span", { className: "topic-new", textContent: "New" }) : el("span", { className: "topic-count", textContent: rightText(t) })
-    ]));
+    ]);
+    if (t.micro && t.micro.length) {
+      const chips = t.micro.slice(0, 5).map(c =>
+        el("button", {
+          className: "micro-chip", type: "button", textContent: c.label,
+          title: `${c.label} · seen ${c.count}× under this topic`,
+          onclick: () => editTopic({ key: c.key, label: c.label, level: "micro" })
+        }));
+      if (t.micro.length > 5) chips.push(el("span", { className: "micro-chip more", textContent: "+" + (t.micro.length - 5) }));
+      row.append(el("div", { className: "micro-row" }, chips));
+    }
+    wrap.append(row);
   });
 }
 
-/* ---------- Topic editor (rename or hide) ---------- */
+/* ---------- Topic editor (rename, hide, promote) ---------- */
 let editing = null;
 
 function editTopic(t) {
   editing = t;
   $("topicName").value = t.label;
+  $("topicPromoteBtn").textContent = t.level === "topic" ? "Demote to microtopic" : "Promote to topic";
   $("topicDialog").showModal();
   $("topicName").select();
 }
@@ -247,12 +446,25 @@ $("topicDialog").addEventListener("close", () => {
   const t = editing;
   editing = null;
   const action = $("topicDialog").returnValue;
-  if (!t || (action !== "rename" && action !== "hide")) return;
+  if (!t || !["rename", "hide", "promote"].includes(action)) return;
   const prefs = getBrainPrefs();
   prefs.renames = prefs.renames || {};
   prefs.hidden = prefs.hidden || [];
+  prefs.promoted = prefs.promoted || [];
+  prefs.demoted = prefs.demoted || [];
+  const same = (a, b) => normTopic(a) === normTopic(b);
+  const drop = (arr, k) => arr.filter(x => !same(x, k));
+  const add = (arr, k) => (arr.some(x => same(x, k)) ? arr : [...arr, k]);
   if (action === "hide") {
-    if (!prefs.hidden.includes(t.key)) prefs.hidden.push(t.key);
+    prefs.hidden = add(prefs.hidden, t.key);
+  } else if (action === "promote") {
+    if (t.level === "topic") {
+      prefs.promoted = drop(prefs.promoted, t.key);
+      prefs.demoted = add(prefs.demoted, t.key);
+    } else {
+      prefs.demoted = drop(prefs.demoted, t.key);
+      prefs.promoted = add(prefs.promoted, t.key);
+    }
   } else {
     const name = $("topicName").value.trim();
     if (!name) return;
@@ -384,7 +596,7 @@ async function askLibrary() {
 hooks.libraryChanged = renderBrain;
 
 $("brainReset").onclick = () => {
-  if (!confirm("Clear all topic renames and hidden topics?")) return;
+  if (!confirm("Clear all topic edits (renames, hidden, promoted)?")) return;
   localStorage.removeItem("brainPrefs");
   renderBrain();
 };
