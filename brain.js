@@ -314,118 +314,159 @@ function renderBrain() {
 }
 
 // Deterministic force layout: connected topics pull together, everything else
-// pushes apart, so the map clusters by meaning instead of sitting on an ellipse.
+// pushes apart (label boxes included), so the map clusters by meaning and
+// labels never collide or run off the canvas.
 function layoutNodes(nodes, edges, w, h, small) {
   const cx = w / 2, cy = h / 2, n = nodes.length;
+  // Each node is a box: the disc plus its label underneath.
+  const half = nd => Math.max(nd.radius, (nd.lw || 0) / 2) + 6;
+  const above = nd => nd.radius + 6;
+  const below = nd => nd.radius + 24;
+
   nodes.forEach((node, i) => {
     const a = (i / n) * Math.PI * 2 - Math.PI / 2;
-    node.x = cx + Math.cos(a) * w * 0.27;
-    node.y = cy + Math.sin(a) * h * 0.27;
+    node.x = cx + Math.cos(a) * w * 0.3;
+    node.y = cy + Math.sin(a) * h * 0.3;
   });
   const byKey = new Map(nodes.map(x => [x.key, x]));
-  const padX = 52, padY = 36;
-  for (let it = 0; it < 160; it++) {
+
+  const separate = () => {
     for (let i = 0; i < n; i++) {
       for (let j = i + 1; j < n; j++) {
         const a = nodes[i], z = nodes[j];
-        let dx = z.x - a.x, dy = z.y - a.y;
-        const d = Math.hypot(dx, dy) || 0.01;
-        const min = a.radius + z.radius + (small ? 26 : 42);
-        if (d < min) {
-          const push = ((min - d) / d) * 0.5;
-          a.x -= dx * push; a.y -= dy * push;
-          z.x += dx * push; z.y += dy * push;
-        }
+        const ox = half(a) + half(z) - Math.abs(z.x - a.x);
+        if (ox <= 0) continue;
+        const oy = Math.min(a.y + below(a), z.y + below(z)) - Math.max(a.y - above(a), z.y - above(z));
+        if (oy <= 0) continue;
+        if (ox < oy) { const s = (z.x >= a.x ? 1 : -1) * ox / 2; a.x -= s; z.x += s; }
+        else { const s = (z.y >= a.y ? 1 : -1) * oy / 2; a.y -= s; z.y += s; }
       }
     }
+  };
+  const clamp = () => nodes.forEach(nd => {
+    nd.x = Math.max(half(nd), Math.min(w - half(nd), nd.x));
+    nd.y = Math.max(above(nd), Math.min(h - below(nd), nd.y));
+  });
+
+  for (let it = 0; it < 220; it++) {
+    separate();
     for (const e of edges) {
       const a = byKey.get(e.a), z = byKey.get(e.b);
       if (!a || !z) continue;
       const dx = z.x - a.x, dy = z.y - a.y;
       const d = Math.hypot(dx, dy) || 0.01;
-      const target = a.radius + z.radius + (small ? 40 : 64);
-      const pull = ((d - target) / d) * 0.015;
+      const target = a.radius + z.radius + (small ? 70 : 100);
+      const pull = ((d - target) / d) * 0.012;
       a.x += dx * pull; a.y += dy * pull;
       z.x -= dx * pull; z.y -= dy * pull;
     }
     nodes.forEach(nd => {
-      nd.x += (cx - nd.x) * 0.008;
-      nd.y += (cy - nd.y) * 0.008;
-      nd.x = Math.max(padX, Math.min(w - padX, nd.x));
-      nd.y = Math.max(padY, Math.min(h - padY - 8, nd.y));
+      nd.x += (cx - nd.x) * 0.01;
+      nd.y += (cy - nd.y) * 0.01;
     });
+    clamp();
   }
+  // Settle: separation only, so the pulls above can never leave overlaps behind.
+  for (let it = 0; it < 60; it++) { separate(); clamp(); }
+
+  // Spread: use the whole canvas. Scaling positions only widens gaps, so overlaps cannot return.
+  const pad = 10;
+  const minX = Math.min(...nodes.map(nd => nd.x - half(nd))), maxX = Math.max(...nodes.map(nd => nd.x + half(nd)));
+  const minY = Math.min(...nodes.map(nd => nd.y - above(nd))), maxY = Math.max(...nodes.map(nd => nd.y + below(nd)));
+  const bx = (minX + maxX) / 2, by = (minY + maxY) / 2;
+  let fx = 2.4, fy = 2.4;
+  for (const nd of nodes) {
+    const dx = nd.x - bx, dy = nd.y - by;
+    if (Math.abs(dx) > 1) fx = Math.min(fx, (w / 2 - pad - half(nd)) / Math.abs(dx));
+    if (dy < -1) fy = Math.min(fy, (h / 2 - pad - above(nd)) / -dy);
+    if (dy > 1) fy = Math.min(fy, (h / 2 - pad - below(nd)) / dy);
+  }
+  fx = Math.max(1, fx); fy = Math.max(1, fy);
+  nodes.forEach(nd => {
+    nd.x = w / 2 + (nd.x - bx) * fx;
+    nd.y = h / 2 + (nd.y - by) * fy;
+  });
+  clamp();
 }
+
+const MAP = {
+  fresh: "#ffd84d", old: "#7a6bff", outline: "#0d0d11",
+  halo: "#0d0d11", ink: "#f3f0ff", dim: "#d2d1de", shadow: "rgba(0,0,0,0.65)"
+};
 
 function drawBrainMap(b) {
   const c = $("brainCanvas");
   const ctx = c.getContext("2d");
   const dpr = window.devicePixelRatio || 1;
-  const w = c.clientWidth || 900, h = c.clientHeight || 340;
+  const w = c.clientWidth || 900;
+  const small = w < 520;
+  const scale = small ? Math.max(0.78, Math.min(1, w / 460)) : 1;
+  const nodes = b.nodes.slice(0, small ? 8 : 12).map(n => ({ ...n, radius: Math.max(11, n.radius * scale) }));
+  // Size the canvas to the map: a few topics should not float in a huge empty box.
+  c.style.height = Math.round(Math.max(240, Math.min(small ? 420 : 400, 160 + nodes.length * (small ? 48 : 40)))) + "px";
+  const h = c.clientHeight || 400;
   c.width = Math.floor(w * dpr);
   c.height = Math.floor(h * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
-
-  const small = w < 520;
-  const scale = Math.min(1, w / 700);
-  const nodes = b.nodes.slice(0, small ? 8 : 12).map(n => ({ ...n, radius: n.radius * (small ? Math.max(0.6, scale) : 1) }));
   if (!nodes.length) {
-    ctx.fillStyle = "#8f90a3";
-    ctx.font = "13px 'DM Sans', sans-serif";
-    ctx.fillText("Save distils to grow your brain map.", 18, 32);
+    ctx.fillStyle = "#9d9cae";
+    ctx.font = "700 14px 'DM Sans', sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("Save a distil to grow your brain map.", w / 2, h / 2);
     return;
   }
 
+  ctx.font = `700 ${small ? 11 : 12}px 'DM Sans', sans-serif`;
+  nodes.forEach(n => {
+    n.text = n.label.length > 18 ? n.label.slice(0, 17) + "…" : n.label;
+    n.lw = ctx.measureText(n.text).width;
+  });
   layoutNodes(nodes, b.edges, w, h, small);
   const byKey = new Map(nodes.map(n => [n.key, n]));
 
-  // Edges first: thin curved links, brighter where two topics keep appearing together.
+  // Edges first: curved links, heavier where two topics keep appearing together.
   b.edges.forEach((e, i) => {
     const a = byKey.get(e.a), z = byKey.get(e.b);
     if (!a || !z) return;
     const dx = z.x - a.x, dy = z.y - a.y, len = Math.hypot(dx, dy) || 1;
-    const bend = (i % 2 ? 1 : -1) * Math.min(30, len * 0.12);
-    const cx = (a.x + z.x) / 2 - (dy / len) * bend;
-    const cy = (a.y + z.y) / 2 + (dx / len) * bend;
-    ctx.strokeStyle = `rgba(109,92,255,${Math.min(0.5, 0.1 + e.w * 0.08)})`;
-    ctx.lineWidth = Math.min(2.2, 0.5 + e.w * 0.4);
-    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.quadraticCurveTo(cx, cy, z.x, z.y); ctx.stroke();
+    const bend = (i % 2 ? 1 : -1) * Math.min(28, len * 0.12);
+    const mx = (a.x + z.x) / 2 - (dy / len) * bend;
+    const my = (a.y + z.y) / 2 + (dx / len) * bend;
+    ctx.strokeStyle = `rgba(160,150,255,${Math.min(0.65, 0.22 + e.w * 0.08)})`;
+    ctx.lineWidth = Math.min(3, 1.2 + e.w * 0.5);
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.quadraticCurveTo(mx, my, z.x, z.y); ctx.stroke();
   });
 
   const now = Date.now();
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.lineJoin = "round";
   nodes.forEach(n => {
     const fresh = (now - (n.lastSeen || now)) / DAY <= 30;
     const hot = n.score / Math.max(1, b.maxScore);
-    // Soft halo: depth without extra nodes.
-    const glow = ctx.createRadialGradient(n.x, n.y, n.radius * 0.4, n.x, n.y, n.radius + 16);
-    glow.addColorStop(0, fresh ? "rgba(53,198,214,0.22)" : "rgba(109,92,255,0.14)");
-    glow.addColorStop(1, "rgba(0,0,0,0)");
-    ctx.fillStyle = glow;
-    ctx.beginPath(); ctx.arc(n.x, n.y, n.radius + 16, 0, Math.PI * 2); ctx.fill();
-    // Lit core: brighter on the side light comes from.
-    const core = ctx.createRadialGradient(n.x - n.radius * 0.35, n.y - n.radius * 0.35, 1, n.x, n.y, n.radius);
-    core.addColorStop(0, fresh ? "#8feef7" : "#c3b5ff");
-    core.addColorStop(1, fresh ? "rgba(53,198,214,0.92)" : "rgba(109,92,255,0.78)");
-    ctx.fillStyle = core;
-    ctx.beginPath(); ctx.arc(n.x, n.y, n.radius, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = fresh ? "rgba(53,198,214,0.65)" : "rgba(130,110,210,0.45)";
-    ctx.lineWidth = 1;
-    ctx.stroke();
+    // Hard offset shadow, flat fill, thick outline: a sticker, not a glow.
+    ctx.beginPath(); ctx.fillStyle = MAP.shadow; ctx.arc(n.x + 3, n.y + 3, n.radius, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.fillStyle = fresh ? MAP.fresh : MAP.old; ctx.arc(n.x, n.y, n.radius, 0, Math.PI * 2); ctx.fill();
+    ctx.lineWidth = 2.5; ctx.strokeStyle = MAP.outline; ctx.stroke();
+
     // Microtopic satellites: the detail folded underneath, hinted not listed.
     const satellites = Math.min(3, n.micro?.length || 0);
     for (let s = 0; s < satellites; s++) {
       const a = -Math.PI / 2 + (s - (satellites - 1) / 2) * 0.9;
       ctx.beginPath();
-      ctx.fillStyle = "rgba(53,198,214,0.55)";
-      ctx.arc(n.x + Math.cos(a) * (n.radius + 6), n.y + Math.sin(a) * (n.radius + 6), 2, 0, Math.PI * 2);
+      ctx.fillStyle = "#fff";
+      ctx.arc(n.x + Math.cos(a) * (n.radius + 8), n.y + Math.sin(a) * (n.radius + 8), 3, 0, Math.PI * 2);
       ctx.fill();
+      ctx.lineWidth = 1.5; ctx.strokeStyle = MAP.outline; ctx.stroke();
     }
-    ctx.fillStyle = hot > 0.55 ? "#f2f2f7" : "#c9c9d6";
-    ctx.font = `600 ${small ? 10 : 11}px 'DM Sans', sans-serif`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(n.label.length > 18 ? n.label.slice(0, 17) + "…" : n.label, n.x, n.y + n.radius + 13);
+
+    // Label with a dark halo so it stays legible over links.
+    ctx.font = `700 ${small ? 11 : 12}px 'DM Sans', sans-serif`;
+    const ly = n.y + n.radius + 14;
+    ctx.lineWidth = 4; ctx.strokeStyle = MAP.halo; ctx.strokeText(n.text, n.x, ly);
+    ctx.fillStyle = hot > 0.55 ? MAP.ink : MAP.dim; ctx.fillText(n.text, n.x, ly);
   });
 }
 

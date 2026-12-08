@@ -152,7 +152,7 @@ const prog = {
     ctx.clearRect(0, 0, w, h);
     const g = ctx.createLinearGradient(0, 0, w, 0);
     g.addColorStop(0, "rgba(109,92,255,0.10)");
-    g.addColorStop(1, "rgba(53,198,214,0.08)");
+    g.addColorStop(1, "rgba(255,216,77,0.08)");
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, w, h);
 
@@ -180,7 +180,7 @@ const prog = {
     pts.forEach((p, i) => {
       const active = done || i / Math.max(1, pts.length - 1) <= fraction;
       ctx.beginPath();
-      ctx.fillStyle = active ? (i % 3 === 0 ? "rgba(53,198,214,0.95)" : "rgba(141,124,255,0.95)") : "rgba(90,90,110,0.55)";
+      ctx.fillStyle = active ? (i % 3 === 0 ? "rgba(255,216,77,0.95)" : "rgba(141,124,255,0.95)") : "rgba(90,90,110,0.55)";
       ctx.arc(p.x, p.y, active ? 2.8 : 2.1, 0, Math.PI * 2);
       ctx.fill();
       if (active && !reduce) {
