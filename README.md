@@ -1,19 +1,21 @@
-# Distil
+# Cull
 
-Paste a transcript, get the 20% that matters: key factors, takeaways, flashcards.
+Cull the noise. Keep the signal: paste a transcript, get the 20% that matters — key factors, takeaways, flashcards.
 
 ## Files
 
 | File | Role |
 | --- | --- |
-| `index.html` | Distil page (input, results, library, account) |
+| `index.html` | Cull page (input, results, library, account) |
 | `brain.html` | Brain page (topic map, spaced repetition, ask your library) |
 | `styles.css` | Shared styles for both pages |
 | `app.js` | Shared core: AI client, storage, cloud sync, semantic search |
-| `distil.js` | Distil page logic |
+| `distil.js` | Cull page logic |
 | `brain.js` | Brain page logic |
 | `api/ai.js` | Vercel function that calls NVIDIA's API |
 | `vercel.json` | Function timeout (60s) |
+| `icons/` | Brand icon set: favicon, apple-touch-icon, PWA icons (192/512 + maskable) |
+| `manifest.webmanifest` | PWA manifest (app name, theme, home-screen icons) |
 
 Keep this exact structure: `ai.js` must sit inside `api/`.
 

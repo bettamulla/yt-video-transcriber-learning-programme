@@ -1,4 +1,4 @@
-/* Distil: brain.html page logic. Requires app.js. */
+/* Cull: brain.html page logic. Requires app.js. */
 "use strict";
 
 const DAY = 86400000;
@@ -296,19 +296,19 @@ function renderBrain() {
   $("brainBody").hidden = empty;
   $("practiceCard").hidden = empty;
   $("askCard").hidden = empty;
-  $("brainCount").textContent = lib.length ? lib.length + (lib.length === 1 ? " distil" : " distils") : "";
+  $("brainCount").textContent = lib.length ? lib.length + (lib.length === 1 ? " cull" : " culls") : "";
   if (empty) return;
 
   const b = lastBrain = computeBrain(lib);
   $("brainStats").replaceChildren(
     statCard(String(b.topicsCount), "Topics"),
     statCard(String(b.microCount), "Microtopics"),
-    statCard(String(b.distils), b.distils === 1 ? "Distil" : "Distils"),
-    statCard(fmtDuration(estimateMinutes(b.totalWords)), "Content distilled")
+    statCard(String(b.distils), b.distils === 1 ? "Cull" : "Culls"),
+    statCard(fmtDuration(estimateMinutes(b.totalWords)), "Content culled")
   );
   drawBrainMap(b);
   renderTopicList($("brainNow"), b.currentlyLearning, b.maxRecent, t => `${t.count}×`, "recentScore");
-  renderTopicList($("brainTop"), b.mostExplored, b.maxScore, t => `${t.distilCount} distil${t.distilCount === 1 ? "" : "s"}`);
+  renderTopicList($("brainTop"), b.mostExplored, b.maxScore, t => `${t.distilCount} cull${t.distilCount === 1 ? "" : "s"}`);
   renderTopicList($("brainNew"), b.newTopics, b.maxNew, () => "", "score", true);
   updatePracticeStatus();
 }
@@ -414,7 +414,7 @@ function drawBrainMap(b) {
     ctx.font = "700 14px 'DM Sans', sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText("Save a distil to grow your brain map.", w / 2, h / 2);
+    ctx.fillText("Save a cull to grow your brain map.", w / 2, h / 2);
     return;
   }
 
@@ -632,7 +632,7 @@ function startPractice() {
   practiceQueue = collectDueCards();
   practicePos = 0;
   if (!practiceQueue.length) {
-    $("practiceOut").replaceChildren(el("p", { className: "empty", textContent: "No flashcards due right now. Save a distil with flashcards or come back later." }));
+    $("practiceOut").replaceChildren(el("p", { className: "empty", textContent: "No flashcards due right now. Save a cull with flashcards or come back later." }));
     $("practiceStatus").textContent = "Nothing due";
     return;
   }
@@ -646,13 +646,13 @@ async function askLibrary() {
   out.replaceChildren();
   if (!q) { status.textContent = "Type a question."; return; }
   const lib = getLib();
-  if (!lib.length) { status.textContent = "No saved distils yet."; return; }
+  if (!lib.length) { status.textContent = "No saved culls yet."; return; }
 
   $("askGo").disabled = true;
-  status.textContent = "Finding relevant distils...";
+  status.textContent = "Finding relevant culls...";
   try {
     const hits = await rankBySimilarity(q, lib, { k: 5 });
-    if (!hits.length) { status.textContent = "No relevant distils found."; return; }
+    if (!hits.length) { status.textContent = "No relevant culls found."; return; }
 
     const sources = hits.map((h, i) => {
       const d = h.item.data || {};

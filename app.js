@@ -1,4 +1,4 @@
-/* Distil: shared core. Loaded by index.html and brain.html. */
+/* Cull: shared core. Loaded by index.html and brain.html. */
 "use strict";
 
 /* ---------- Config ---------- */
@@ -67,7 +67,7 @@ function tierFor(words) {
   return "short";
 }
 function tierLabel(tier) {
-  return tier === "long" ? "Long distil" : tier === "medium" ? "Medium distil" : "Short distil";
+  return tier === "long" ? "Long cull" : tier === "medium" ? "Medium cull" : "Short cull";
 }
 
 /* ---------- Local storage ---------- */
@@ -205,7 +205,7 @@ function updateAccountUI() {
   $("authState").textContent = !on ? "Not configured" : (sbUser ? (sbUser.email || "Signed in") : "Not signed in");
   $("accountMsg").textContent = !on
     ? "Add your SUPABASE_URL and SUPABASE_ANON_KEY in app.js to enable cross-device sync."
-    : (sbUser ? "Signed in. Your distils sync to this account." : "Sign in to save your distils to Supabase and open them on any device.");
+    : (sbUser ? "Signed in. Your culls sync to this account." : "Sign in to save your culls to Supabase and open them on any device.");
   $("authForms").hidden = !on || !!sbUser;
   $("authSignedIn").hidden = !on || !sbUser;
   $("accountHint").textContent = on

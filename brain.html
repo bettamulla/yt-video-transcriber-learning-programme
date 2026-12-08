@@ -5,26 +5,30 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#0d0d11">
+  <link rel="icon" type="image/svg+xml" href="icons/favicon.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700;12..96,800&family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700;9..40,800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
-  <title>Distil · Brain</title>
-  <meta name="description" content="Topics, recall practice, and answers across everything you've distilled.">
+  <title>Cull · Brain</title>
+  <meta name="description" content="Topics, recall practice, and answers across everything you've culled.">
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-inner">
-      <a class="brand" href="index.html" aria-label="Distil home">
+      <a class="brand" href="index.html" aria-label="Cull home">
         <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" focusable="false"><path d="M9 3v6.2L4.4 17a3.7 3.7 0 0 0 3.2 5.5h8.8a3.7 3.7 0 0 0 3.2-5.5L15 9.2V3h-2v6.8l4.9 8.2a1.7 1.7 0 0 1-1.5 2.5H7.6a1.7 1.7 0 0 1-1.5-2.5L11 9.8V3H9Z"></path><path d="M8 3h8v2H8z"></path></svg>
+          <svg viewBox="0 0 24 24" focusable="false"><path d="M12 2.5c1.2 3.2 6.5 8.9 6.5 13.3a6.5 6.5 0 1 1-13 0c0-4.4 5.3-10.1 6.5-13.3z"/></svg>
         </span>
-        <span class="brand-name">distil<span>.</span></span>
+        <span class="brand-name">cull<span>.</span></span>
       </a>
       <nav class="top-actions" aria-label="Main">
-        <a class="pill" href="index.html">Distil</a>
+        <a class="pill" href="index.html">Cull</a>
         <a class="pill" href="brain.html" aria-current="page">Brain</a>
-        <a class="pill primary" href="index.html#new">New distil</a>
+        <a class="pill primary" href="index.html#new">New cull</a>
       </nav>
     </div>
   </header>
@@ -32,21 +36,21 @@
   <main class="wrap stack">
     <section class="page-head">
       <h1>What you’re learning.</h1>
-      <p>Topics, recall, and answers from everything you’ve distilled. Your library stays in this browser unless you sign in to sync.</p>
+      <p>Topics, recall, and answers from everything you’ve culled. Your library stays in this browser unless you sign in to sync.</p>
     </section>
 
     <section class="card" id="brainEmpty" hidden>
       <div class="card-label">Nothing here yet</div>
-      <p class="panel-title">Your brain fills up as you save distils.</p>
+      <p class="panel-title">Your brain fills up as you save culls.</p>
       <p class="panel-sub">Topics, practice cards, and search all build from your library.</p>
-      <div class="row"><a class="pill primary" href="index.html#new">Make your first distil</a></div>
+      <div class="row"><a class="pill primary" href="index.html#new">Make your first cull</a></div>
     </section>
 
     <section class="card" id="brainBody">
       <div class="card-head">
         <div>
           <div class="card-label">Topics</div>
-          <p class="panel-sub">Click a topic to rename, hide, or promote it. The brain reads every field of every distil, folds smaller topics underneath until they repeat, and lets newer context overwrite what it remembers.</p>
+          <p class="panel-sub">Click a topic to rename, hide, or promote it. The brain reads every field of every cull, folds smaller topics underneath until they repeat, and lets newer context overwrite what it remembers.</p>
         </div>
         <div class="chips">
           <span class="count" id="brainCount"></span>
@@ -89,7 +93,7 @@
       <section class="card" id="practiceCard">
         <div class="card-label">Practice</div>
         <p class="panel-title">Spaced repetition</p>
-        <p class="panel-sub">Review due flashcards from your saved distils. Rate your recall to schedule the next review.</p>
+        <p class="panel-sub">Review due flashcards from your saved culls. Rate your recall to schedule the next review.</p>
         <div class="row">
           <button id="practiceGo" class="primary" type="button">Start practice</button>
           <span id="practiceStatus" class="practice-status" aria-live="polite"></span>
@@ -99,8 +103,8 @@
 
       <section class="card" id="askCard">
         <div class="card-label">Ask your library</div>
-        <p class="panel-title">Search across everything you’ve distilled</p>
-        <p class="panel-sub">Finds the most relevant distils, then answers with citations. Press Ctrl+Enter to ask.</p>
+        <p class="panel-title">Search across everything you’ve culled</p>
+        <p class="panel-sub">Finds the most relevant culls, then answers with citations. Press Ctrl+Enter to ask.</p>
         <textarea class="field" id="askIn" rows="3" placeholder="e.g. What did I learn about habit loops?" aria-label="Question" style="margin-top:12px"></textarea>
         <div class="row">
           <button id="askGo" class="primary" type="button">Ask</button>

@@ -1,4 +1,4 @@
-/* Distil: index.html page logic. Requires app.js. */
+/* Cull: index.html page logic. Requires app.js. */
 "use strict";
 
 let current = null; // the distil currently on screen
@@ -35,7 +35,7 @@ const prog = {
       { id: "parse", label: "Parse", weight: 5 },
       { id: "read", label: "Read parts", weight: longish ? 35 : 10 },
       { id: "outline", label: "Outline", weight: longish ? 15 : 0 },
-      { id: "distil", label: "Distil", weight: deep ? 20 : (longish ? 30 : 75) },
+      { id: "distil", label: "Cull", weight: deep ? 20 : (longish ? 30 : 75) },
       { id: "critique", label: "Critique", weight: deep ? 15 : 0 },
       { id: "render", label: "Render", weight: 10 }
     ].filter(s => s.weight > 0);
@@ -303,8 +303,8 @@ async function distil() {
       prog.skipStage("outline");
     }
 
-    prog.setStage("distil", "Distil", `Distilling (${tierLabel(tier).toLowerCase()})...`);
-    setStatus(`Distilling the key ideas (${tierLabel(tier).toLowerCase()})...`);
+    prog.setStage("distil", "Cull", `Culling (${tierLabel(tier).toLowerCase()})...`);
+    setStatus(`Culling the key ideas (${tierLabel(tier).toLowerCase()})...`);
     const input = finalInput(notes, outline);
     const split = tier === "long";
     let j = parseJSON(await ai("final", input, tier, lens, split ? "core" : undefined));
@@ -444,7 +444,7 @@ function render(j) {
   const meta = j._meta || {};
 
   r.append(el("div", { className: "result-header" }, [
-    el("h2", { textContent: "Your distil" }),
+    el("h2", { textContent: "Your cull" }),
     el("p", { textContent: "The highest-value ideas from this transcript." })
   ]));
 
@@ -535,7 +535,7 @@ function downloadBlob(name, text, type) {
   URL.revokeObjectURL(a.href);
 }
 function slug(s) {
-  return String(s || "distil").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 50) || "distil";
+  return String(s || "cull").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 50) || "cull";
 }
 
 function exportMD() {
@@ -564,7 +564,7 @@ const csvCell = s => '"' + String(s ?? "").replace(/"/g, '""') + '"';
 function exportAnki() {
   const cards = current?.flashcards;
   if (!Array.isArray(cards) || !cards.length) return;
-  const rows = cards.map(c => [csvCell(c.q), csvCell(c.a), csvCell(current.title || "Distil")].join(","));
+  const rows = cards.map(c => [csvCell(c.q), csvCell(c.a), csvCell(current.title || "Cull")].join(","));
   downloadBlob(slug(current.title) + "-anki.csv", rows.join("\n"), "text/csv;charset=utf-8");
 }
 
@@ -603,7 +603,7 @@ hooks.libraryChanged = drawLib;
 
 function exportLib() {
   const payload = { version: 2, exportedAt: new Date().toISOString(), sets: getLib(), brainPrefs: getBrainPrefs() };
-  downloadBlob("distil-library.json", JSON.stringify(payload, null, 2), "application/json");
+  downloadBlob("cull-library.json", JSON.stringify(payload, null, 2), "application/json");
 }
 
 async function importLib(file) {
